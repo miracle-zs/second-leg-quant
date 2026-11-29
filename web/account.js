@@ -78,14 +78,6 @@
     return rawSetText(id, text, getCachedEl);
   }
 
-  function updateKpis(summary) {
-    return renderKpis(summary, getCachedEl);
-  }
-
-  function renderActivePositions(positions) {
-    return renderPositionsTable(positions, getCachedEl);
-  }
-
   function updateSortIndicators() {
     if (historySortBinding) {
       historySortBinding.syncAria(HISTORY_SORT.column, HISTORY_SORT.asc);
@@ -146,8 +138,8 @@
         syncTimeEl.title = formattedSyncTime === '--' ? '' : ('快照生成时间: ' + formattedSyncTime + ' (北京时间)');
       }
       updateApiStatusBadge(accountData, false);
-      updateKpis(summary);
-      renderActivePositions(positions);
+      renderKpis(summary, getCachedEl);
+      renderPositionsTable(positions, getCachedEl);
       renderHistoryTable();
       updateCharts(accountData);
     } catch (err) {

@@ -11,9 +11,7 @@
     setIfChanged,
   } = Common;
 
-  const EXT_ARROW_SVG = typeof Common.getExtArrowSvg === 'function'
-    ? Common.getExtArrowSvg('text-[#7f91a8]')
-    : Common.EXT_ARROW_SVG;
+  const EXT_ARROW_SVG = Common.getExtArrowSvg('text-[#7f91a8]');
 
   const symbolCollator = typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
     ? new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
@@ -39,12 +37,6 @@
       className: 'px-2 py-0.5 font-medium bg-[#f0b429]/[0.12] text-[#f5c451] inline-flex items-center gap-1.5',
       dotClass: 'bg-[#f0b429]',
       label: '币安快照同步中',
-    },
-    'OFFLINE_FALLBACK': {
-      className: 'px-2 py-0.5 font-medium bg-[#151c27] text-[#f5c451] inline-flex items-center gap-1.5 whitespace-nowrap',
-      dotClass: 'bg-[#f0b429]',
-      label: '离线风控同步',
-      title: '',
     },
     NOT_CONFIGURED: {
       className: 'px-2 py-0.5 font-medium bg-[#151c27] text-[#9fb0c5] inline-flex items-center gap-1.5 whitespace-nowrap',
@@ -115,7 +107,7 @@
     if (typeof KlineModal.setNavMeta === 'function') {
       KlineModal.setNavMeta(idx, list.length);
     }
-    const tvSym = typeof Common.getTvSymbol === 'function' ? Common.getTvSymbol(sym) : (sym + '.P');
+    const tvSym = Common.getTvSymbol(sym);
     const context = kind === 'position' ? { type: 'position', position: item } : { type: 'trade', trade: item };
     KlineModal.open(sym, tvSym, triggerEl, context);
     return { kind, idx };

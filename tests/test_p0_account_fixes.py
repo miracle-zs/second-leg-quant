@@ -189,7 +189,7 @@ class TestTradeReconstructorP0Fixes(unittest.TestCase):
             "trendline": {"id": "TL_BTC"},
             "highest_price": 93000.0,
         }]
-        merged = te.merge_active_positions(normalized_binance, local_pos, positions_available=True)
+        merged = te.merge_active_positions(normalized_binance, local_pos)
         self.assertEqual(len(merged), 1)
         self.assertEqual(merged[0]["source"], "BINANCE_SYNC")
         self.assertEqual(merged[0]["trendline_id"], "TL_BTC")
@@ -253,7 +253,7 @@ class TestDbStoreAndLedgerSyncP0Fixes(unittest.TestCase):
             with patch.object(
                 engine,
                 "fetch_binance_data",
-                return_value=({"totalWalletBalance": "1200", "totalMarginBalance": "1200"}, [], status),
+                return_value=({"totalWalletBalance": "1200", "totalMarginBalance": "1200", "availableBalance": "1200"}, [], status),
             ), patch.object(client, "get_server_time", return_value=t2), patch.object(
                 client, "_send_signed_request", return_value=[]
             ), patch.object(ledger_sync.db_store, "load_ledger_bundle", wraps=db_store.load_ledger_bundle) as spy_bundle:
@@ -337,7 +337,7 @@ class TestBinancePositionSyncAndEngineP0Fixes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "eng.sqlite3"
             unconfigured = bc.BinanceFuturesClient("", "")
-            eng_unconf = aae.AccountAnalyticsEngine(client=unconfigured, offline_mode=False)
+            eng_unconf = aae.AccountAnalyticsEngine(client=unconfigured)
             _, _, status = eng_unconf.fetch_binance_data()
             self.assertEqual(status["mode"], "NOT_CONFIGURED")
             with self.assertRaises(bc.BinanceAPIError) as ctx_unconf:
@@ -345,7 +345,7 @@ class TestBinancePositionSyncAndEngineP0Fixes(unittest.TestCase):
             self.assertEqual(ctx_unconf.exception.code, "NOT_CONFIGURED")
 
             configured = bc.BinanceFuturesClient("k", "s")
-            eng_err = aae.AccountAnalyticsEngine(client=configured, offline_mode=False)
+            eng_err = aae.AccountAnalyticsEngine(client=configured)
             with patch.object(
                 configured,
                 "_send_signed_request",
@@ -810,29 +810,7 @@ class TestAccountFailFastRegressionFixes(unittest.TestCase):
                 [],
             )
 
-    def test_account_analytics_engine_rejects_missing_or_invalid_initial_capital_and_bad_closed_at(self):
-        for bad_cap in (0.0, -50.0, float("nan"), float("inf")):
-            with self.assertRaises(ValueError):
-                aae.AccountAnalyticsEngine(offline_mode=True, initial_capital=bad_cap)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            db_path = Path(tmp) / "offline_no_cap.sqlite3"
-            eng = aae.AccountAnalyticsEngine(offline_mode=True)
-            with self.assertRaises(ValueError):
-                eng.run(database=db_path)
-
-            # Offline mode uses persisted recording initial_equity if present
-            db_store.publish_report(
-                db_path,
-                {
-                    "recording": {"start_ms": 1795200000000, "started_at": "2026-11-21 00:00:00", "initial_equity": 3333.0},
-                    "equity_curve": [{"timestamp": 1795200000000, "equity": 3333.0, "drawdown_usd": 0.0, "drawdown_pct": 0.0}],
-                },
-            )
-            report = eng.run(database=db_path)
-            self.assertEqual(report["summary"]["initial_capital"], 3333.0)
-            self.assertEqual(report["income_breakdown"]["principal_source"], "recording_start")
-
+    def test_account_analytics_engine_rejects_bad_closed_at(self):
         # Online mode must fail fast if position_history has unparseable closed_at instead of dropping it
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "bad_hist.sqlite3"
@@ -848,7 +826,7 @@ class TestAccountFailFastRegressionFixes(unittest.TestCase):
             with patch.object(
                 eng,
                 "fetch_binance_data",
-                return_value=({"totalWalletBalance": "1000", "totalMarginBalance": "1000"}, [], status),
+                return_value=({"totalWalletBalance": "1000", "totalMarginBalance": "1000", "availableBalance": "1000"}, [], status),
             ), patch.object(client, "get_server_time", return_value=start_ms), patch.object(
                 client, "_send_signed_request", return_value=[]
             ):
@@ -1064,7 +1042,16 @@ class TestLedgerBugfixRegressions(unittest.TestCase):
             {"symbol": "A", "net_pnl": -50.0, "realized_pnl": -50.0, "fee": 0.0, "closed_at": "2026-11-20 10:00:00", "close_reason": "SL"},
             {"symbol": "B", "net_pnl": -20.0, "realized_pnl": -20.0, "fee": 0.0, "closed_at": "2026-11-20 11:00:00", "close_reason": "SL"},
         ]
-        loss_summary, _, _ = qm.calculate_quant_risk_metrics(all_losses, [], None, initial_capital=1000.0)
+        account_info = {
+            "totalWalletBalance": "1000",
+            "totalMarginBalance": "1000",
+            "availableBalance": "1000",
+        }
+        empty_curve = [{"drawdown_usd": 0.0, "drawdown_pct": 0.0}]
+        loss_summary, _, _ = qm.calculate_quant_risk_metrics(
+            all_losses, [], account_info, initial_capital=1000.0, total_funding_fee=0.0,
+            daily_pnl=[], equity_curve=empty_curve,
+        )
         self.assertEqual(loss_summary["largest_win_usd"], 0.0)
         self.assertEqual(loss_summary["largest_loss_usd"], -50.0)
 
@@ -1072,7 +1059,10 @@ class TestLedgerBugfixRegressions(unittest.TestCase):
             {"symbol": "A", "net_pnl": 20.0, "realized_pnl": 20.0, "fee": 0.0, "closed_at": "2026-11-20 10:00:00", "close_reason": "TP"},
             {"symbol": "B", "net_pnl": 80.0, "realized_pnl": 80.0, "fee": 0.0, "closed_at": "2026-11-20 11:00:00", "close_reason": "TP"},
         ]
-        win_summary, _, _ = qm.calculate_quant_risk_metrics(all_wins, [], None, initial_capital=1000.0)
+        win_summary, _, _ = qm.calculate_quant_risk_metrics(
+            all_wins, [], account_info, initial_capital=1000.0, total_funding_fee=0.0,
+            daily_pnl=[], equity_curve=empty_curve,
+        )
         self.assertEqual(win_summary["largest_win_usd"], 80.0)
         self.assertEqual(win_summary["largest_loss_usd"], 0.0)
 
@@ -1100,7 +1090,7 @@ class TestLedgerBugfixRegressions(unittest.TestCase):
                 client,
                 "_send_signed_request",
                 side_effect=lambda endpoint, params=None: (
-                    {"totalWalletBalance": "1260", "totalMarginBalance": "1260"}
+                    {"totalWalletBalance": "1260", "totalMarginBalance": "1260", "availableBalance": "1260"}
                     if endpoint == "/fapi/v2/account"
                     else (income if endpoint == "/fapi/v1/income" else [])
                 ),
@@ -1144,7 +1134,11 @@ class TestLedgerBugfixRegressions(unittest.TestCase):
         self.assertEqual(flow4, -400.0)
         self.assertEqual(eq4[1]["bucket_max_dd_usd"], 150.0)
         self.assertEqual(eq4[1]["drawdown_usd"], 150.0)
-        summary, _, _ = qm.calculate_quant_risk_metrics([], [], None, initial_capital=1000.0, equity_curve_override=eq4)
+        summary, _, _ = qm.calculate_quant_risk_metrics(
+            [], [],
+            {"totalWalletBalance": "650", "totalMarginBalance": "650", "availableBalance": "650"},
+            initial_capital=1000.0, total_funding_fee=0.0, daily_pnl=[], equity_curve=eq4,
+        )
         self.assertEqual(summary["max_drawdown_usd"], 150.0)
 
         # 2) Delayed deposit: +500 arrives at +20s before income syncs it, inflating peak to 1500,

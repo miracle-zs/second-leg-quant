@@ -521,18 +521,11 @@ def enrich_active_position(
 def merge_active_positions(
     active_positions_binance: Sequence[Mapping[str, Any]],
     local_positions: Sequence[Mapping[str, Any]],
-    positions_available: bool,
     *,
     default_leverage: Optional[int] = None,
     now_ts: Optional[float] = None,
 ) -> List[dict]:
-    """当币安持仓可用时，按 (symbol, side) 继承本地趋势线与移动锁利元数据。"""
-    if not positions_available:
-        return [
-            enrich_active_position(p, idx, default_leverage=default_leverage, now_ts=now_ts)
-            for idx, p in enumerate(local_positions)
-        ]
-
+    """以币安持仓为准，并按 (symbol, side) 继承本地趋势线与移动锁利元数据。"""
     local_by_key: Dict[Tuple[str, str], Mapping[str, Any]] = {}
     for lp in local_positions:
         sym = clean_symbol(str(lp["symbol"]))

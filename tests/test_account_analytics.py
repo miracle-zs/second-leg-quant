@@ -25,6 +25,7 @@ Covers:
 
 from contextlib import closing
 import json
+import io
 import math
 from pathlib import Path
 import re
@@ -49,6 +50,39 @@ import ledger_sync  # noqa: E402
 import quant_metrics as qm  # noqa: E402
 import trade_enrichment as te  # noqa: E402
 import trade_reconstructor as tr  # noqa: E402
+
+
+def calculate_metrics_for_test(
+    trades,
+    active_positions=(),
+    account_info=None,
+    *,
+    initial_capital=10_000.0,
+    total_funding_fee=0.0,
+    daily_pnl=(),
+    equity_curve=None,
+):
+    """Supply explicit live-account inputs for tests focused on trade summary metrics."""
+    if account_info is None:
+        account_info = {
+            "totalWalletBalance": initial_capital,
+            "totalMarginBalance": initial_capital,
+            "availableBalance": initial_capital,
+        }
+    if equity_curve is None:
+        equity_curve = [
+            {"drawdown_usd": 0.0, "drawdown_pct": 0.0},
+            {"drawdown_usd": 0.0, "drawdown_pct": 0.0},
+        ]
+    return qm.calculate_quant_risk_metrics(
+        trades,
+        active_positions,
+        account_info,
+        initial_capital=initial_capital,
+        total_funding_fee=total_funding_fee,
+        daily_pnl=list(daily_pnl),
+        equity_curve=equity_curve,
+    )
 
 
 class TestDataEnrichment(unittest.TestCase):
@@ -209,7 +243,7 @@ class TestDataEnrichment(unittest.TestCase):
                 "trendline": {"id": "TL_SOL", "p1": 160, "p2": 152},
             }
         ]
-        merged = te.merge_active_positions(binance_pos, local_pos, positions_available=True)
+        merged = te.merge_active_positions(binance_pos, local_pos)
         self.assertEqual(len(merged), 1)
         pos = merged[0]
         self.assertEqual(pos["symbol"], "SOLUSDT")
@@ -240,7 +274,14 @@ class TestQuantRiskCalculations(unittest.TestCase):
             {"realized_pnl": 0.0, "fee": 0.0, "net_pnl": 0.0, "pnl_pct": 0.0, "closed_ts": 3000, "closed_at": "2026-11-21 09:00:00", "duration_seconds": 30, "symbol": "C", "close_reason": "MC"},
             {"realized_pnl": 150.0, "fee": 1.5, "net_pnl": 148.5, "pnl_pct": 15.0, "closed_ts": 4000, "closed_at": "2026-11-21 12:00:00", "duration_seconds": 90, "symbol": "D", "close_reason": "TP"},
         ]
-        summary, _, _ = qm.calculate_quant_risk_metrics(trades, [], None, initial_capital=10000.0)
+        account_info = {
+            "totalWalletBalance": 10196.5,
+            "totalMarginBalance": 10196.5,
+            "availableBalance": 10196.5,
+        }
+        summary, _, _ = calculate_metrics_for_test(
+            trades, [], account_info, initial_capital=10000.0
+        )
 
         self.assertEqual(summary["closed_trades"], 4)
         self.assertEqual(summary["win_count"], 2)
@@ -260,7 +301,12 @@ class TestQuantRiskCalculations(unittest.TestCase):
             {"realized_pnl": 50.0, "fee": 0.1, "net_pnl": 49.9, "pnl_pct": 5.0, "closed_ts": 1000, "closed_at": "2026-11-20 10:00:00", "duration_seconds": 60, "symbol": "A", "close_reason": "TP"},
             {"realized_pnl": 80.0, "fee": 0.1, "net_pnl": 79.9, "pnl_pct": 8.0, "closed_ts": 2000, "closed_at": "2026-11-20 11:00:00", "duration_seconds": 60, "symbol": "B", "close_reason": "TP"},
         ]
-        summary, _, _ = qm.calculate_quant_risk_metrics(trades, [], None, initial_capital=10000.0)
+        daily_pnl = [
+            {"date": "2026-11-20", "net_pnl": 99.8, "capital_base": 10000.0}
+        ]
+        summary, _, _ = calculate_metrics_for_test(
+            trades, [], daily_pnl=daily_pnl, initial_capital=10000.0
+        )
         self.assertEqual(summary["win_rate_pct"], 100.0)
         self.assertIsNone(summary["profit_factor"])
         self.assertIsNone(summary["sortino_ratio"])
@@ -272,14 +318,21 @@ class TestQuantRiskCalculations(unittest.TestCase):
             {"realized_pnl": -30.0, "fee": 0.1, "net_pnl": -30.1, "pnl_pct": -3.0, "closed_ts": 1000, "closed_at": "2026-11-20 10:00:00", "duration_seconds": 60, "symbol": "A", "close_reason": "SL"},
             {"realized_pnl": -70.0, "fee": 0.1, "net_pnl": -70.1, "pnl_pct": -7.0, "closed_ts": 2000, "closed_at": "2026-11-20 11:00:00", "duration_seconds": 60, "symbol": "B", "close_reason": "SL"},
         ]
-        summary, _, _ = qm.calculate_quant_risk_metrics(trades, [], None, initial_capital=10000.0)
+        equity_curve = [
+            {"drawdown_usd": 0.0, "drawdown_pct": 0.0},
+            {"drawdown_usd": 30.1, "drawdown_pct": 0.3},
+            {"drawdown_usd": 100.2, "drawdown_pct": 1.0},
+        ]
+        summary, _, _ = calculate_metrics_for_test(
+            trades, [], equity_curve=equity_curve, initial_capital=10000.0
+        )
         self.assertEqual(summary["win_rate_pct"], 0.0)
         self.assertEqual(summary["profit_factor"], 0.0)
         self.assertEqual(summary["max_consecutive_losses"], 2)
         self.assertAlmostEqual(summary["max_drawdown_usd"], 100.2, places=1)
 
     def test_zero_trades_empty_state_robustness(self):
-        summary, eq_curve, daily_pnl = qm.calculate_quant_risk_metrics([], [], None, initial_capital=10000.0)
+        summary, eq_curve, daily_pnl = calculate_metrics_for_test([], [], None, initial_capital=10000.0)
         self.assertEqual(summary["closed_trades"], 0)
         self.assertEqual(summary["win_rate_pct"], 0.0)
         self.assertIsNone(summary["profit_factor"])
@@ -290,7 +343,7 @@ class TestQuantRiskCalculations(unittest.TestCase):
         self.assertEqual(summary["sharpe_method"], "NONE")
         self.assertEqual(summary["total_equity"], 10000.0)
         self.assertEqual(len(daily_pnl), 0)
-        self.assertGreaterEqual(len(eq_curve), 2)
+        self.assertEqual(len(eq_curve), 2)
 
     def test_zero_equity_and_zero_margin_not_coerced(self):
         account_info = {
@@ -298,7 +351,7 @@ class TestQuantRiskCalculations(unittest.TestCase):
             "totalMarginBalance": "0.0",
             "availableBalance": "0.0",
         }
-        summary, _, _ = qm.calculate_quant_risk_metrics([], [], account_info, initial_capital=10000.0)
+        summary, _, _ = calculate_metrics_for_test([], [], account_info, initial_capital=10000.0)
         self.assertEqual(summary["wallet_balance"], 0.0)
         self.assertEqual(summary["total_equity"], 0.0)
         self.assertEqual(summary["available_margin"], 0.0)
@@ -310,7 +363,15 @@ class TestQuantRiskCalculations(unittest.TestCase):
             {"realized_pnl": -200.0, "fee": 0.0, "net_pnl": -200.0, "pnl_pct": -2.0, "closed_ts": 3000, "closed_at": "2026-11-20 12:00:00", "duration_seconds": 60, "symbol": "C", "close_reason": "SL"},
             {"realized_pnl": 1000.0, "fee": 0.0, "net_pnl": 1000.0, "pnl_pct": 10.0, "closed_ts": 4000, "closed_at": "2026-11-20 13:00:00", "duration_seconds": 60, "symbol": "D", "close_reason": "TP"},
         ]
-        summary, _, _ = qm.calculate_quant_risk_metrics(trades, [], None, initial_capital=10000.0)
+        equity_curve = [
+            {"drawdown_usd": 0.0, "drawdown_pct": 0.0},
+            {"drawdown_usd": 300.0, "drawdown_pct": 2.86},
+            {"drawdown_usd": 500.0, "drawdown_pct": 4.76},
+            {"drawdown_usd": 0.0, "drawdown_pct": 0.0},
+        ]
+        summary, _, _ = calculate_metrics_for_test(
+            trades, [], equity_curve=equity_curve, initial_capital=10000.0
+        )
         self.assertEqual(summary["max_drawdown_usd"], 500.0)
         self.assertAlmostEqual(summary["max_drawdown_pct"], 4.76, places=2)
 
@@ -321,7 +382,13 @@ class TestQuantRiskCalculations(unittest.TestCase):
             {"realized_pnl": 30.0, "fee": 0.0, "net_pnl": 30.0, "pnl_pct": 3.0, "closed_ts": 3000, "closed_at": "2026-11-20 12:00:00", "duration_seconds": 300, "symbol": "C", "close_reason": "TP"},
             {"realized_pnl": -5.0, "fee": 0.0, "net_pnl": -5.0, "pnl_pct": -0.5, "closed_ts": 4000, "closed_at": "2026-11-20 13:00:00", "duration_seconds": 400, "symbol": "D", "close_reason": "SL"},
         ]
-        summary, _, _ = qm.calculate_quant_risk_metrics(trades, [], None, initial_capital=10000.0)
+        daily_pnl = [
+            {"date": "2026-11-01", "net_pnl": 200.0, "capital_base": 10000.0},
+            {"date": "2026-11-05", "net_pnl": -102.0, "capital_base": 10200.0},
+        ]
+        summary, _, _ = calculate_metrics_for_test(
+            trades, [], daily_pnl=daily_pnl, initial_capital=10000.0
+        )
         self.assertEqual(summary["max_consecutive_wins"], 3)
         self.assertEqual(summary["max_consecutive_losses"], 1)
         self.assertEqual(summary["avg_hold_duration_seconds"], 250)
@@ -335,7 +402,13 @@ class TestQuantRiskCalculations(unittest.TestCase):
             {"realized_pnl": 200.0, "fee": 0.0, "net_pnl": 200.0, "pnl_pct": 2.0, "closed_ts": 1000, "closed_at": "2026-11-01 10:00:00", "duration_seconds": 60, "symbol": "A", "close_reason": "TP"},
             {"realized_pnl": -102.0, "fee": 0.0, "net_pnl": -102.0, "pnl_pct": -1.0, "closed_ts": 2000, "closed_at": "2026-11-05 10:00:00", "duration_seconds": 60, "symbol": "B", "close_reason": "SL"},
         ]
-        summary, _, _ = qm.calculate_quant_risk_metrics(trades, [], None, initial_capital=10000.0)
+        daily_pnl = [
+            {"date": "2026-11-01", "net_pnl": 200.0, "capital_base": 10000.0},
+            {"date": "2026-11-05", "net_pnl": -102.0, "capital_base": 10200.0},
+        ]
+        summary, _, _ = calculate_metrics_for_test(
+            trades, [], daily_pnl=daily_pnl, initial_capital=10000.0
+        )
         rets = [0.02, 0.0, 0.0, 0.0, -0.01]
         mean_r = sum(rets) / 5
         std_r = math.sqrt(sum((r - mean_r) ** 2 for r in rets) / 4)
@@ -349,7 +422,13 @@ class TestQuantRiskCalculations(unittest.TestCase):
             {"realized_pnl": 100.0, "fee": 0.0, "net_pnl": 100.0, "pnl_pct": 1.0, "closed_ts": 1000, "closed_at": "2026-11-20 10:00:00", "duration_seconds": 60, "symbol": "A", "close_reason": "TP"},
             {"realized_pnl": 100.0, "fee": 0.0, "net_pnl": 100.0, "pnl_pct": 1.0, "closed_ts": 2000, "closed_at": "2026-11-20 11:00:00", "duration_seconds": 60, "symbol": "B", "close_reason": "TP"},
         ]
-        summary, _, _ = qm.calculate_quant_risk_metrics(trades, [], None, initial_capital=10000.0)
+        daily_pnl = [
+            {"date": "2026-11-20", "net_pnl": 100.0, "capital_base": 10000.0},
+            {"date": "2026-11-21", "net_pnl": 100.0, "capital_base": 10000.0},
+        ]
+        summary, _, _ = calculate_metrics_for_test(
+            trades, [], daily_pnl=daily_pnl, initial_capital=10000.0
+        )
         self.assertIsNone(summary["sharpe_ratio"])
         self.assertIsNone(summary["sortino_ratio"])
 
@@ -357,59 +436,23 @@ class TestQuantRiskCalculations(unittest.TestCase):
 class TestDataAggregation(unittest.TestCase):
     """3. 测试资金净值时间序列与每日盈亏聚合"""
 
-    def test_equity_curve_timeseries_monotonicity_and_points(self):
-        now_ms = int(time.time() * 1000)
-        trades = [
-            {
-                "realized_pnl": 200.0,
-                "fee": 2.0,
-                "net_pnl": 198.0,
-                "pnl_pct": 2.0,
-                "entry_ts": now_ms - 7200_000,
-                "closed_ts": now_ms - 5400_000,
-                "closed_at": aae.get_beijing_time_str((now_ms - 5400_000) / 1000.0),
-                "duration_seconds": 1800,
-                "symbol": "BTCUSDT",
-                "close_reason": "TP",
-            },
-            {
-                "realized_pnl": -50.0,
-                "fee": 1.0,
-                "net_pnl": -51.0,
-                "pnl_pct": -0.5,
-                "entry_ts": now_ms - 3600_000,
-                "closed_ts": now_ms - 1800_000,
-                "closed_at": aae.get_beijing_time_str((now_ms - 1800_000) / 1000.0),
-                "duration_seconds": 1800,
-                "symbol": "ETHUSDT",
-                "close_reason": "SL",
-            },
-        ]
-        active_positions = [{"symbol": "SOLUSDT", "unrealized_pnl": 35.0, "initial_margin": 200.0}]
-        summary, eq_curve, _ = qm.calculate_quant_risk_metrics(
-            trades, active_positions, None, initial_capital=10000.0
-        )
-
-        self.assertEqual(len(eq_curve), 4)
-        self.assertEqual(eq_curve[0]["equity"], 10000.0)
-        self.assertEqual(eq_curve[0]["cumulative_pnl"], 0.0)
-        self.assertEqual(eq_curve[1]["equity"], 10198.0)
-        self.assertEqual(eq_curve[1]["cumulative_pnl"], 198.0)
-        self.assertEqual(eq_curve[2]["equity"], 10147.0)
-        self.assertEqual(eq_curve[2]["drawdown_usd"], 51.0)
-        self.assertEqual(eq_curve[3]["equity"], 10182.0)
-        self.assertEqual(summary["open_trades"], 1)
-
-        for i in range(1, len(eq_curve)):
-            self.assertGreaterEqual(eq_curve[i]["timestamp"], eq_curve[i - 1]["timestamp"])
-
     def test_daily_pnl_aggregation_grouping(self):
         trades = [
-            {"realized_pnl": 100.0, "fee": 1.0, "net_pnl": 99.0, "pnl_pct": 1.0, "closed_ts": 1000, "closed_at": "2026-11-20 09:00:00", "duration_seconds": 60, "symbol": "A", "close_reason": "TP"},
-            {"realized_pnl": 50.0, "fee": 0.5, "net_pnl": 49.5, "pnl_pct": 0.5, "closed_ts": 2000, "closed_at": "2026-11-20 15:00:00", "duration_seconds": 60, "symbol": "B", "close_reason": "TP"},
-            {"realized_pnl": -30.0, "fee": 0.3, "net_pnl": -30.3, "pnl_pct": -0.3, "closed_ts": 3000, "closed_at": "2026-11-21 10:00:00", "duration_seconds": 60, "symbol": "C", "close_reason": "SL"},
+            {"outcome": "WIN", "closed_at": "2026-11-20 09:00:00"},
+            {"outcome": "WIN", "closed_at": "2026-11-20 15:00:00"},
+            {"outcome": "LOSS", "closed_at": "2026-11-21 10:00:00"},
         ]
-        _, _, daily_pnl = qm.calculate_quant_risk_metrics(trades, [], None, initial_capital=10000.0)
+        nov20_ms = int(te.parse_to_timestamp("2026-11-20 09:00:00") * 1000)
+        nov21_ms = int(te.parse_to_timestamp("2026-11-21 10:00:00") * 1000)
+        income = [
+            {"incomeType": "REALIZED_PNL", "time": nov20_ms, "income": "100", "asset": "USDT"},
+            {"incomeType": "COMMISSION", "time": nov20_ms + 1, "income": "-1", "asset": "USDT"},
+            {"incomeType": "REALIZED_PNL", "time": nov20_ms + 2, "income": "50", "asset": "USDT"},
+            {"incomeType": "COMMISSION", "time": nov20_ms + 3, "income": "-0.5", "asset": "USDT"},
+            {"incomeType": "REALIZED_PNL", "time": nov21_ms, "income": "-30", "asset": "USDT"},
+            {"incomeType": "COMMISSION", "time": nov21_ms + 1, "income": "-0.3", "asset": "USDT"},
+        ]
+        daily_pnl = qm.build_db_daily_pnl(income, trades, initial_equity=10000.0)
         self.assertEqual(len(daily_pnl), 2)
         self.assertEqual(daily_pnl[0]["date"], "2026-11-20")
         self.assertEqual(daily_pnl[0]["trades_count"], 2)
@@ -420,7 +463,7 @@ class TestDataAggregation(unittest.TestCase):
         self.assertEqual(daily_pnl[1]["net_pnl"], -30.3)
 
 
-class TestBinanceAPIIntegrationAndFallback(unittest.TestCase):
+class TestBinanceAPIIntegrationAndFailures(unittest.TestCase):
     """4. 测试币安合约 API 请求、FIFO 交易重构、异常降级与 SQLite 增量同步"""
 
     def test_client_endpoints_success_mock(self):
@@ -464,7 +507,7 @@ class TestBinanceAPIIntegrationAndFallback(unittest.TestCase):
         income = [{"symbol": "YBUSDT", "incomeType": "REALIZED_PNL", "tranId": 1, "income": "12.50", "asset": "USDT", "time": now_ms - 1000}]
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "account.sqlite3"
-            account_response = {"totalWalletBalance": "100", "totalMarginBalance": "100"}
+            account_response = {"totalWalletBalance": "100", "totalMarginBalance": "100", "availableBalance": "100"}
 
             def fake_ok(endpoint, params=None):
                 if endpoint == "/fapi/v2/account":
@@ -483,6 +526,9 @@ class TestBinanceAPIIntegrationAndFallback(unittest.TestCase):
             coverage = report["income_breakdown"]
             self.assertEqual(coverage["coverage_start"], coverage["coverage_end"])
             self.assertEqual(coverage["raw_count"], 1)
+            raw_report = db_store.load_raw_report(db_path)
+            self.assertIsNotNone(raw_report)
+            self.assertEqual(json.loads(raw_report), report)
 
             def fake_pos_err(endpoint, params=None):
                 if endpoint == "/fapi/v2/account":
@@ -516,7 +562,7 @@ class TestBinanceAPIIntegrationAndFallback(unittest.TestCase):
 
         def fake_signed(endpoint, params=None):
             if endpoint == "/fapi/v2/account":
-                return {"totalWalletBalance": "100", "totalMarginBalance": "100"}
+                return {"totalWalletBalance": "100", "totalMarginBalance": "100", "availableBalance": "100"}
             if endpoint == "/fapi/v1/income":
                 s_t = int(params["startTime"])
                 e_t = int(params["endTime"])
@@ -543,7 +589,7 @@ class TestBinanceAPIIntegrationAndFallback(unittest.TestCase):
             with closing(sqlite3.connect(database)) as connection, connection:
                 connection.execute("CREATE TABLE candidate_snapshot (id INTEGER PRIMARY KEY, updated_at TEXT, payload TEXT)")
             with patch.object(engine, "fetch_binance_data", return_value=(
-                {"totalWalletBalance": "1000", "totalMarginBalance": "1000"}, [], status
+                {"totalWalletBalance": "1000", "totalMarginBalance": "1000", "availableBalance": "1000"}, [], status
             )), patch.object(engine, "load_local_positions_store", return_value=([], [])), patch.object(
                 client, "_send_signed_request", return_value=[]
             ):
@@ -571,7 +617,7 @@ class TestBinanceAPIIntegrationAndFallback(unittest.TestCase):
             database = Path(directory) / "account.sqlite3"
             db_store.publish_report(database, previous)
             with patch.object(engine, "fetch_binance_data", side_effect=lambda: (
-                {"totalWalletBalance": "1110", "totalMarginBalance": "1110"}, [], dict(status)
+                {"totalWalletBalance": "1110", "totalMarginBalance": "1110", "availableBalance": "1110"}, [], dict(status)
             )), patch.object(engine, "load_local_positions_store", return_value=([], [])), patch.object(
                 client, "_send_signed_request", side_effect=lambda endpoint, params: (
                     income if endpoint == "/fapi/v1/income" else [fill]
@@ -618,7 +664,7 @@ class TestBinanceAPIIntegrationAndFallback(unittest.TestCase):
             with patch.object(
                 engine,
                 "fetch_binance_data",
-                return_value=({"totalWalletBalance": "1030", "totalMarginBalance": "1030"}, [], status),
+                return_value=({"totalWalletBalance": "1030", "totalMarginBalance": "1030", "availableBalance": "1030"}, [], status),
             ), patch.object(engine, "load_local_positions_store", return_value=([], [])), patch.object(
                 client,
                 "_send_signed_request",
@@ -681,7 +727,7 @@ class TestBinanceAPIIntegrationAndFallback(unittest.TestCase):
             with patch.object(
                 engine,
                 "fetch_binance_data",
-                return_value=({"totalWalletBalance": "1110.4", "totalMarginBalance": "1110.4"}, [], status),
+                return_value=({"totalWalletBalance": "1110.4", "totalMarginBalance": "1110.4", "availableBalance": "1110.4"}, [], status),
             ), patch.object(engine, "load_local_positions_store", return_value=([], [])), patch.object(
                 client, "_send_signed_request", side_effect=fake_signed
             ):
@@ -731,7 +777,7 @@ class TestBinanceAPIIntegrationAndFallback(unittest.TestCase):
         self.assertEqual(btc_trade["fee"], 0.0)
         self.assertEqual(btc_trade["non_usdt_fees"], {"BNB": 0.001})
 
-    def test_client_http_451_graceful_fallback(self):
+    def test_client_http_451_reports_error(self):
         client = bc.BinanceFuturesClient(api_key="mock_key", api_secret="mock_sec")
         with patch.object(
             client,
@@ -742,26 +788,19 @@ class TestBinanceAPIIntegrationAndFallback(unittest.TestCase):
             acc_info, _, status = engine.fetch_binance_data()
             self.assertFalse(status["connected"])
             self.assertEqual(status["status_code"], 451)
-            self.assertEqual(status["mode"], "OFFLINE_FALLBACK")
+            self.assertEqual(status["mode"], "API_ERROR")
             self.assertIsNone(acc_info)
 
-    def test_client_network_timeout_graceful_fallback(self):
+    def test_client_network_timeout_reports_error(self):
         client = bc.BinanceFuturesClient(api_key="mock_key", api_secret="mock_sec")
         with patch.object(client, "_send_signed_request", side_effect=TimeoutError("Connection timed out")):
             engine = aae.AccountAnalyticsEngine(client=client)
             _, _, status = engine.fetch_binance_data()
             self.assertFalse(status["connected"])
             self.assertEqual(status["status_code"], -1)
-            self.assertEqual(status["mode"], "OFFLINE_FALLBACK")
+            self.assertEqual(status["mode"], "API_ERROR")
             self.assertIn("timed out", status["message"])
 
-    def test_offline_mode_flag_bypasses_network(self):
-        mock_client = MagicMock()
-        engine = aae.AccountAnalyticsEngine(client=mock_client, offline_mode=True)
-        _, _, status = engine.fetch_binance_data()
-        self.assertFalse(status["connected"])
-        self.assertEqual(status["mode"], "OFFLINE_FALLBACK")
-        mock_client.get_account_info.assert_not_called()
 
     def test_corrupted_positions_db_raises_loudly(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -771,15 +810,13 @@ class TestBinanceAPIIntegrationAndFallback(unittest.TestCase):
                     "INSERT INTO open_positions (symbol, payload) VALUES (?, ?)",
                     ("BTCUSDT", "CORRUPTED_JSON_DATA {{{}}"),
                 )
-            engine = aae.AccountAnalyticsEngine(offline_mode=True)
+            engine = aae.AccountAnalyticsEngine()
             with self.assertRaises(json.JSONDecodeError):
                 engine.load_local_positions_store(db_path)
-            with self.assertRaises(json.JSONDecodeError):
-                engine.run(database=db_path)
 
     def test_missing_positions_db_handling(self):
         missing_db = Path("/tmp/definitely_non_existent_db_12345.sqlite3")
-        engine = aae.AccountAnalyticsEngine(offline_mode=True)
+        engine = aae.AccountAnalyticsEngine()
         pos, hist = engine.load_local_positions_store(missing_db)
         self.assertEqual(pos, [])
         self.assertEqual(hist, [])
@@ -891,85 +928,25 @@ class TestAccountHTMLGenerationAndIntegrity(unittest.TestCase):
         self.assertIn("账户数据分析", self.html)
 
 
-class TestFullEngineExecution(unittest.TestCase):
-    """6. 测试引擎端到端执行与 SQLite 持久化输出"""
-
-    def test_run_persists_valid_sqlite_report(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            db_path = Path(tmp_dir) / "test.sqlite3"
-            db_store.save_open_positions(
-                db_path,
-                [{"symbol": "BTCUSDT", "entry_price": 90000.0, "amount": 0.1, "leverage": 5, "mark_price": 90000.0}],
-            )
-            db_store.append_position_history(
-                db_path,
-                {
-                    "symbol": "ETHUSDT",
-                    "entry_price": 3000.0,
-                    "exit_price": 3150.0,
-                    "amount": 1.0,
-                    "entry_time": "2026-11-20T10:00:00+08:00",
-                    "closed_at": "2026-11-20T12:00:00+08:00",
-                    "status": "MANUAL_CLOSE",
-                },
-            )
-            engine = aae.AccountAnalyticsEngine(offline_mode=True, initial_capital=10000.0)
-            engine.run(database=db_path)
-
-            raw_saved = db_store.load_raw_report(db_path)
-            self.assertIsNotNone(raw_saved)
-            saved_data = json.loads(raw_saved)
-            self.assertEqual(saved_data["version"], 1)
-            for key in ("summary", "equity_curve", "daily_pnl", "trade_history", "active_positions", "income_breakdown"):
-                self.assertIn(key, saved_data)
-            self.assertEqual(len(saved_data["active_positions"]), 1)
-            self.assertEqual(len(saved_data["trade_history"]), 1)
-
-            s = saved_data["summary"]
-            for field in (
-                "initial_capital",
-                "total_equity",
-                "wallet_balance",
-                "available_margin",
-                "position_margin",
-                "net_realized_pnl",
-                "total_unrealized_pnl",
-                "total_funding_fee",
-                "total_fee",
-                "total_return_pct",
-                "open_trades",
-                "closed_trades",
-                "win_count",
-                "loss_count",
-                "breakeven_count",
-                "win_rate_pct",
-                "profit_factor",
-                "avg_win",
-                "avg_loss",
-                "max_drawdown_pct",
-                "max_drawdown_usd",
-                "sharpe_ratio",
-                "sortino_ratio",
-                "sharpe_method",
-                "max_consecutive_wins",
-                "max_consecutive_losses",
-                "avg_hold_duration_str",
-            ):
-                self.assertIn(field, s)
-
-    def test_cli_main_persists_to_sqlite_database(self):
+class TestAccountCLI(unittest.TestCase):
+    def test_cli_runs_online_engine_with_database(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             db_path = Path(tmp_dir) / "cli.sqlite3"
-            with patch.object(
-                sys,
-                "argv",
-                ["account_analytics_engine.py", "--database", str(db_path), "--offline", "--initial-capital", "10000"],
-            ):
+            with patch.object(sys, "argv", ["account_analytics_engine.py", "--database", str(db_path)]), patch.object(
+                aae, "AccountAnalyticsEngine"
+            ) as engine_cls:
                 aae.main()
-            raw_persisted = db_store.load_raw_report(db_path)
-            self.assertIsNotNone(raw_persisted)
-            persisted = json.loads(raw_persisted)
-            self.assertEqual(persisted["data_source"], "LOCAL_OFFLINE_FALLBACK")
+            engine_cls.assert_called_once_with()
+            engine_cls.return_value.run.assert_called_once_with(database=db_path, recording_start_ms=None)
+
+    def test_cli_rejects_removed_offline_options(self):
+        for option in ("--offline", "--initial-capital"):
+            with self.subTest(option=option), patch.object(sys, "argv", ["account_analytics_engine.py", option]), patch(
+                "sys.stderr", new_callable=io.StringIO
+            ):
+                with self.assertRaises(SystemExit) as exc:
+                    aae.main()
+                self.assertEqual(exc.exception.code, 2)
 
 
 class TestP0AnalyticsFixes(unittest.TestCase):
@@ -1066,7 +1043,7 @@ class TestP0AnalyticsFixes(unittest.TestCase):
         # Day 3 资金基数 = 10500 - 2000 = 8500 -> -170/8500 = -2.0%
         self.assertAlmostEqual(daily_pnl[1]["return_pct"], -2.0, places=2)
 
-        sharpe, sortino, method = qm.compute_risk_ratios(daily_pnl, 1000.0)
+        sharpe, sortino, method = qm.compute_risk_ratios(daily_pnl)
         self.assertEqual(method, "DAILY_RETURNS")
         rets = [0.05, 0.0, -0.02]
         mean_r = sum(rets) / 3
@@ -1077,16 +1054,26 @@ class TestP0AnalyticsFixes(unittest.TestCase):
 
     def test_single_day_multiple_trades_do_not_annualize_sharpe_by_sqrt365(self):
         trades = [
-            {"realized_pnl": 100.0, "fee": 0.0, "net_pnl": 100.0, "pnl_pct": 1.0, "closed_at": "2026-11-20 10:00:00", "duration_seconds": 60, "symbol": "A", "close_reason": "TP"},
-            {"realized_pnl": -50.0, "fee": 0.0, "net_pnl": -50.0, "pnl_pct": -0.5, "closed_at": "2026-11-20 11:00:00", "duration_seconds": 60, "symbol": "B", "close_reason": "SL"},
+            {"outcome": "WIN", "closed_at": "2026-11-20 10:00:00"},
+            {"outcome": "LOSS", "closed_at": "2026-11-20 11:00:00"},
         ]
-        summary, _, daily_pnl = qm.calculate_quant_risk_metrics(trades, [], None, initial_capital=10000.0)
+        day_ms = int(te.parse_to_timestamp("2026-11-20 10:00:00") * 1000)
+        income = [
+            {"incomeType": "REALIZED_PNL", "time": day_ms, "income": "100", "asset": "USDT"},
+            {"incomeType": "REALIZED_PNL", "time": day_ms + 1, "income": "-50", "asset": "USDT"},
+        ]
+        daily_pnl = qm.build_db_daily_pnl(income, trades, initial_equity=10000.0)
+        summary, _, _ = calculate_metrics_for_test(
+            trades,
+            daily_pnl=daily_pnl,
+            initial_capital=10000.0,
+        )
         self.assertEqual(len(daily_pnl), 1)
         self.assertIsNone(summary["sharpe_ratio"])
         self.assertIsNone(summary["sortino_ratio"])
         self.assertEqual(summary["sharpe_method"], "NONE")
 
-    def test_build_trade_daily_pnl_handles_none_fields_and_beijing_tz(self):
+    def test_db_daily_pnl_uses_beijing_date_and_ledger_amounts(self):
         raw = {
             "symbol": "BTCUSDT",
             "entry_price": 100.0,
@@ -1109,16 +1096,17 @@ class TestP0AnalyticsFixes(unittest.TestCase):
                 "closed_at": "2026-11-20T20:00:00Z",  # 应归入 UTC+8 的 2026-11-21
             }
         ]
-        daily = qm.build_trade_daily_pnl(trades, 10000.0)
-        self.assertEqual(len(daily), 1)
-        self.assertEqual(daily[0]["date"], "2026-11-21")
-        self.assertEqual(daily[0]["realized_pnl"], 0.0)
-        self.assertEqual(daily[0]["fee"], 0.0)
-        self.assertEqual(daily[0]["net_pnl"], 25.0)
-
-        db_daily = qm.build_db_daily_pnl([], trades, 10000.0)
+        income = [{
+            "incomeType": "REALIZED_PNL",
+            "time": int(te.parse_to_timestamp("2026-11-20T20:00:00Z") * 1000),
+            "income": "25",
+            "asset": "USDT",
+        }]
+        db_daily = qm.build_db_daily_pnl(income, trades, 10000.0)
         self.assertEqual(len(db_daily), 1)
         self.assertEqual(db_daily[0]["date"], "2026-11-21")
+        self.assertEqual(db_daily[0]["realized_pnl"], 25.0)
+        self.assertEqual(db_daily[0]["net_pnl"], 25.0)
 
     def test_both_mode_empty_queue_zero_pnl_close_detected_via_context_and_reduce_only(self):
         # 场景 A: 已有盘前多单在 100 价位 0 盈亏平仓一半 (无 income 行，realizedPnl="0")，随后同向 SELL 在 105 盈利平掉剩余仓位
@@ -1221,7 +1209,7 @@ class TestP0AnalyticsFixes(unittest.TestCase):
                 client,
                 "_send_signed_request",
                 side_effect=lambda endpoint, params=None: (
-                    {"totalWalletBalance": "2550", "totalMarginBalance": "2550"}
+                    {"totalWalletBalance": "2550", "totalMarginBalance": "2550", "availableBalance": "2550"}
                     if endpoint == "/fapi/v2/account"
                     else (income if endpoint == "/fapi/v1/income" else [])
                 ),

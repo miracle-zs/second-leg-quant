@@ -493,7 +493,7 @@ class TestDaemonTransactionDecouplingAndFixes(unittest.TestCase):
             + "\n"
             + (ROOT_DIR / "web/account.js").read_text(encoding="utf-8")
         )
-        self.assertIn("'OFFLINE_FALLBACK'", acct_js)
+        self.assertNotIn("OFFLINE_FALLBACK", acct_js)
         self.assertIn("接口状态异常", acct_js)
         self.assertIn("p.risk_monitored === true", acct_js)
         self.assertIn("Invalid /api/account payload", acct_js)
@@ -773,13 +773,16 @@ class TestDaemonAndWebFailFastContracts(unittest.TestCase):
               vm.runInNewContext(candRenderCode, win2);
               const candTestCode = candCode.replace(
                 /\\}\\)\\(\\);\\s*$/,
-                'window.__candTest = { updateKpiCards, loadCandidateSnapshot, getEffectiveSupply, formatUpdatedAtBeijing };})();'
+                'window.__candTest = { updateKpiCards, loadCandidateSnapshot, getEffectiveSupply };})();'
               );
               vm.runInNewContext(candTestCode, win2);
               win2.__candTest.updateKpiCards(payloadToServe.candidates);
               assert.strictEqual(kpiEls['kpi-neg-fr-sample'].textContent, '贴水深: REALFR(-0.01%)');
               assert.strictEqual(kpiEls['kpi-high-tr-sample'].textContent, '最高: REALFR(2.5x)');
-              assert.strictEqual(win2.__candTest.formatUpdatedAtBeijing('2026-11-25T12:00:00+08:00'), '2026-11-25 12:00:00 (北京时间)');
+              assert.strictEqual(
+                win2.SecondLegCommon.formatBeijingTime('2026-11-25T12:00:00+08:00', { suffix: ' (北京时间)' }),
+                '2026-11-25 12:00:00 (北京时间)'
+              );
               assert.strictEqual(win2.__candTest.getEffectiveSupply({ circulating_supply: 5000000, multiplier: 1000 }), 5000);
               assert.strictEqual(win2.__candTest.getEffectiveSupply({ market_cap_usd: 1000000, price: 2 }), 0);
 
@@ -831,7 +834,7 @@ class TestDaemonAndWebFailFastContracts(unittest.TestCase):
               vm.runInNewContext(acctChartsCode, win3);
               const acctTestCode = acctCode.replace(
                 /\\}\\)\\(\\);\\s*$/,
-                'window.__acctTest = { renderDashboard, updateKpis };})();'
+                'window.__acctTest = { renderDashboard };})();'
               );
               vm.runInNewContext(acctTestCode, win3);
 
@@ -847,7 +850,7 @@ class TestDaemonAndWebFailFastContracts(unittest.TestCase):
               };
               assert.throws(() => win3.__acctTest.renderDashboard(validBase), /non-finite net_pnl/);
 
-              win3.__acctTest.updateKpis({});
+              win3.SecondLegAccountTables.updateKpis({}, (id) => acctEls[id]);
               assert.strictEqual(acctEls['kpi-open-trades'].textContent, '--');
 
               const missingHistory = { ...validBase, daily_pnl: [], trade_history: null };

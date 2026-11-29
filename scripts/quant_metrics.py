@@ -6,7 +6,7 @@ Quantitative Risk Metrics, Ledger Aggregation & Time-Series Builders
 Pure calculation module with zero network or DB I/O:
 1. Single-pass `income_list` aggregation for transfers, fees, funding, coverage, and daily buckets.
 2. Unified `_compute_sharpe_sortino` with calendar-gap zero-return filling.
-3. Equity curve and daily PnL series builders (trade-based and DB-snapshot modes).
+3. Equity curve and daily PnL series builders from DB-backed account snapshots and ledger data.
 4. Summary risk metrics and return distribution binning.
 """
 
@@ -69,7 +69,6 @@ def _compute_sharpe_sortino(returns: Sequence[float]) -> Tuple[Optional[float], 
 
 def compute_risk_ratios(
     daily_pnl: Sequence[Mapping[str, Any]],
-    initial_capital: float,
 ) -> Tuple[Optional[float], Optional[float], str]:
     """
     统一计算年化夏普比率与索提诺比率:
@@ -93,24 +92,15 @@ def compute_risk_ratios(
     start_d = date.fromisoformat(sorted_dates[0])
     end_d = date.fromisoformat(sorted_dates[-1])
     calendar_returns: List[float] = []
-    running_eq = initial_capital
     cur = start_d
     while cur <= end_d:
         d_str = cur.isoformat()
         entry = by_date.get(d_str)
         if entry is not None:
             day_net = float(entry["net_pnl"])
-            raw_transfer = entry.get("net_transfer")
-            day_transfer = float(raw_transfer) if raw_transfer is not None else 0.0
-            raw_base = entry.get("capital_base")
-            base_eq = float(raw_base) if raw_base is not None else (running_eq + max(0.0, day_transfer))
+            base_eq = float(entry["capital_base"])
             ret = (day_net / base_eq) if base_eq > 0 else 0.0
             calendar_returns.append(ret)
-            running_eq = (
-                (base_eq + day_net + min(0.0, day_transfer))
-                if raw_base is not None
-                else (running_eq + day_net + day_transfer)
-            )
         else:
             calendar_returns.append(0.0)
         cur += timedelta(days=1)
@@ -206,7 +196,7 @@ def _make_initial_curve_point(
     initial_equity: float,
     event: str,
 ) -> dict[str, Any]:
-    """Create the initial baseline point shared by trade and DB equity curves."""
+    """Create the initial baseline point for a DB-backed equity curve."""
     return {
         "timestamp": timestamp_ms,
         "datetime": dt_str,
@@ -222,25 +212,16 @@ def _make_initial_curve_point(
 def _recompute_curve_drawdowns(
     equity_curve: List[dict],
     initial_equity: float,
-    effective_transfers: Sequence[Tuple[int, float]] = (),
-    *,
-    raw_equities: Optional[Sequence[float]] = None,
-) -> Tuple[float, float, float, float, float, float]:
+    effective_transfers: Sequence[Tuple[int, float]],
+) -> None:
     """Recompute cumulative PnL and peak drawdowns across equity curve points."""
     net_flow = 0.0
     transfer_idx = 0
     peak_adjusted = initial_equity
     peak_capital_base = initial_equity
-    last_dd_usd = 0.0
-    last_dd_pct = 0.0
-    max_dd_usd = 0.0
-    max_dd_pct = 0.0
-
-    for idx, pt in enumerate(equity_curve):
+    for pt in equity_curve:
         pt_ts = int(pt["timestamp"])
-        if raw_equities is not None:
-            samples: Sequence[Tuple[int, float]] = ((pt_ts, raw_equities[idx]),)
-        elif pt.get("bucket_samples"):
+        if pt.get("bucket_samples"):
             samples = [(int(s[0]), float(s[1])) for s in pt["bucket_samples"]]
         else:
             raw_eq = float(pt["raw_equity"]) if pt.get("raw_equity") is not None else float(pt["equity"])
@@ -265,8 +246,6 @@ def _recompute_curve_drawdowns(
             dd_pct = round(drawdown / peak_capital_base * 100.0, 2) if peak_capital_base > 0 else 0.0
             bucket_max_dd_usd = max(bucket_max_dd_usd, dd_usd)
             bucket_max_dd_pct = max(bucket_max_dd_pct, dd_pct)
-            max_dd_usd = max(max_dd_usd, dd_usd)
-            max_dd_pct = max(max_dd_pct, dd_pct)
 
         pt["cumulative_pnl"] = round(adjusted_equity - initial_equity, 2)
         pt["drawdown_usd"] = dd_usd
@@ -279,135 +258,6 @@ def _recompute_curve_drawdowns(
             pt["bucket_max_dd_usd"] = bucket_max_dd_usd
         if len(samples) > 1 or "bucket_max_dd_pct" in pt:
             pt["bucket_max_dd_pct"] = bucket_max_dd_pct
-        last_dd_usd = dd_usd
-        last_dd_pct = dd_pct
-
-    return peak_adjusted, peak_capital_base, last_dd_usd, last_dd_pct, max_dd_usd, max_dd_pct
-
-
-def build_trade_equity_curve(
-    sorted_trades: Sequence[Mapping[str, Any]],
-    initial_capital: float,
-    total_unrealized_pnl: float,
-    *,
-    now_ms: Optional[int] = None,
-) -> Tuple[List[dict], float, float]:
-    """Build equity curve and peak drawdown from sorted closed trades."""
-    running_cash = initial_capital
-    current_ms = now_ms if now_ms is not None else int(time.time() * 1000)
-    first_ts: Optional[int] = None
-    if sorted_trades:
-        first_t = sorted_trades[0]
-        raw_entry_ts = first_t.get("entry_ts")
-        if raw_entry_ts is not None:
-            first_ts = int(raw_entry_ts)
-        elif first_t.get("closed_ts") is not None:
-            first_ts = int(first_t["closed_ts"])
-        elif first_t.get("closed_at") is not None:
-            parsed_first = parse_to_timestamp(first_t["closed_at"])
-            if parsed_first is not None:
-                first_ts = int(parsed_first * 1000)
-    base_ts = (first_ts if first_ts is not None else current_ms) - 3600 * 1000
-    equity_curve: List[dict] = [
-        _make_initial_curve_point(
-            base_ts,
-            get_beijing_time_str(base_ts / 1000.0),
-            initial_capital,
-            "初始基准资金 (Initial Capital)",
-        )
-    ]
-    raw_equities: List[float] = [initial_capital]
-
-    for t in sorted_trades:
-        net_pnl = float(t["net_pnl"])
-        running_cash += net_pnl
-        sign = "+" if net_pnl >= 0 else ""
-        raw_c_ts = t.get("closed_ts")
-        if raw_c_ts is not None:
-            if isinstance(raw_c_ts, bool):
-                raise ValueError(f"Invalid boolean closed_ts in trade: {t!r}")
-            c_ts = int(raw_c_ts)
-        else:
-            parsed_c = parse_to_timestamp(t.get("closed_at"))
-            if parsed_c is None:
-                raise ValueError(f"Trade missing valid closed_ts/closed_at for equity curve: {t!r}")
-            c_ts = int(parsed_c * 1000)
-        c_at = (
-            str(t["closed_at"])
-            if t.get("closed_at") not in (None, "--", "")
-            else get_beijing_time_str(c_ts / 1000.0)
-        )
-        sym = str(t["symbol"]).strip()
-        close_reason = str(t["close_reason"]).strip()
-        if not sym or not close_reason:
-            raise ValueError(f"Trade missing symbol or close_reason for equity curve: {t!r}")
-        raw_equities.append(running_cash)
-        equity_curve.append({
-            "timestamp": c_ts,
-            "datetime": c_at,
-            "equity": round(running_cash, 2),
-            "cash": round(running_cash, 2),
-            "event": f"平仓 {sym} ({sign}{net_pnl:.2f} USDT, {close_reason})",
-        })
-
-    current_eq = running_cash + total_unrealized_pnl
-    raw_equities.append(current_eq)
-    equity_curve.append({
-        "timestamp": current_ms,
-        "datetime": get_beijing_time_str(current_ms / 1000.0),
-        "equity": round(current_eq, 2),
-        "cash": round(running_cash, 2),
-        "event": "当前实时净值 (Current Real-Time Equity)",
-    })
-    _, _, _, _, max_dd_usd, max_dd_pct = _recompute_curve_drawdowns(
-        equity_curve, initial_capital, raw_equities=raw_equities
-    )
-    return equity_curve, max_dd_usd, max_dd_pct
-
-
-def build_trade_daily_pnl(
-    sorted_trades: Sequence[Mapping[str, Any]],
-    initial_capital: float,
-) -> List[dict]:
-    """Aggregate closed trades by Beijing date (UTC+8) for offline mode."""
-    daily_groups: Dict[str, List[Mapping[str, Any]]] = {}
-    for t in sorted_trades:
-        day_str = _resolve_trade_beijing_date(t)
-        if not day_str:
-            continue
-        daily_groups.setdefault(day_str, []).append(t)
-
-    daily_pnl: List[dict] = []
-    day_equity = initial_capital
-    for day_str in sorted(daily_groups):
-        d_trades = daily_groups[day_str]
-        d_realized = round(
-            sum(float(x["realized_pnl"]) if x.get("realized_pnl") is not None else 0.0 for x in d_trades), 2
-        )
-        d_fee = round(
-            sum(float(x["fee"]) if x.get("fee") is not None else 0.0 for x in d_trades), 2
-        )
-        d_net = round(
-            sum(float(x["net_pnl"]) if x.get("net_pnl") is not None else 0.0 for x in d_trades), 2
-        )
-        d_wins = sum(1 for x in d_trades if x.get("outcome") == "WIN")
-        d_losses = sum(1 for x in d_trades if x.get("outcome") == "LOSS")
-        d_be = sum(1 for x in d_trades if x.get("outcome") == "BREAKEVEN")
-        d_ret_pct = round((d_net / day_equity * 100.0), 2) if day_equity > 0 else 0.0
-        daily_pnl.append({
-            "date": day_str,
-            "realized_pnl": d_realized,
-            "fee": d_fee,
-            "funding_fee": 0.0,
-            "net_pnl": d_net,
-            "return_pct": d_ret_pct,
-            "trades_count": len(d_trades),
-            "wins": d_wins,
-            "losses": d_losses,
-            "breakeven": d_be,
-        })
-        day_equity += d_net
-    return daily_pnl
 
 
 def build_db_equity_curve(
@@ -552,12 +402,12 @@ def build_db_daily_pnl(
 def calculate_quant_risk_metrics(
     trades: Sequence[Mapping[str, Any]],
     active_positions: Sequence[Mapping[str, Any]],
-    account_info: Optional[Mapping[str, Any]],
+    account_info: Mapping[str, Any],
     *,
     initial_capital: float,
-    total_funding_fee: float = 0.0,
-    daily_pnl_override: Optional[List[dict]] = None,
-    equity_curve_override: Optional[List[dict]] = None,
+    total_funding_fee: float,
+    daily_pnl: List[dict],
+    equity_curve: List[dict],
 ) -> Tuple[dict, List[dict], List[dict]]:
     """基于统一净盈亏 (net_pnl) 口径计算全部账户绩效、风控比值、净值曲线与逐日盈亏。"""
     if isinstance(initial_capital, bool):
@@ -607,19 +457,13 @@ def calculate_quant_risk_metrics(
         sum(float(p["initial_margin"]) for p in active_positions if p.get("initial_margin") is not None), 4
     )
 
-    if account_info is not None:
-        if not isinstance(account_info, Mapping):
-            raise TypeError(f"account_info must be a Mapping, got {type(account_info).__name__}")
-        wallet_balance = float(account_info["totalWalletBalance"])
-        total_equity = float(account_info["totalMarginBalance"])
-        raw_avail = account_info.get("availableBalance")
-        available_margin = (
-            float(raw_avail) if raw_avail is not None else max(0.0, total_equity - total_position_margin)
-        )
-    else:
-        wallet_balance = round(initial_capital_val + net_realized_pnl + total_funding_fee, 4)
-        total_equity = round(wallet_balance + total_unrealized_pnl, 4)
-        available_margin = round(max(0.0, total_equity - total_position_margin), 4)
+    if not isinstance(account_info, Mapping):
+        raise TypeError(f"account_info must be a Mapping, got {type(account_info).__name__}")
+    if not equity_curve:
+        raise ValueError("equity_curve must contain DB-backed account observations")
+    wallet_balance = float(account_info["totalWalletBalance"])
+    total_equity = float(account_info["totalMarginBalance"])
+    available_margin = float(account_info["availableBalance"])
 
     total_return_pct = (
         round(((total_equity - initial_capital_val) / initial_capital_val * 100.0), 2)
@@ -682,39 +526,27 @@ def calculate_quant_risk_metrics(
         max_hold_sec = 0
         min_hold_sec = 0
 
-    if equity_curve_override is not None:
-        equity_curve = equity_curve_override
-        max_drawdown_usd = max(
-            (
-                max(
-                    float(pt["drawdown_usd"]),
-                    float(pt["bucket_max_dd_usd"]) if pt.get("bucket_max_dd_usd") is not None else 0.0,
-                )
-                for pt in equity_curve
-            ),
-            default=0.0,
-        )
-        max_drawdown_pct = max(
-            (
-                max(
-                    float(pt["drawdown_pct"]),
-                    float(pt["bucket_max_dd_pct"]) if pt.get("bucket_max_dd_pct") is not None else 0.0,
-                )
-                for pt in equity_curve
-            ),
-            default=0.0,
-        )
-    else:
-        equity_curve, max_drawdown_usd, max_drawdown_pct = build_trade_equity_curve(
-            priced_trades, initial_capital_val, total_unrealized_pnl
-        )
-
-    daily_pnl = (
-        daily_pnl_override
-        if daily_pnl_override is not None
-        else build_trade_daily_pnl(priced_trades, initial_capital_val)
+    max_drawdown_usd = max(
+        (
+            max(
+                float(pt["drawdown_usd"]),
+                float(pt["bucket_max_dd_usd"]) if pt.get("bucket_max_dd_usd") is not None else 0.0,
+            )
+            for pt in equity_curve
+        ),
+        default=0.0,
     )
-    sharpe_ratio, sortino_ratio, sharpe_method = compute_risk_ratios(daily_pnl, initial_capital_val)
+    max_drawdown_pct = max(
+        (
+            max(
+                float(pt["drawdown_pct"]),
+                float(pt["bucket_max_dd_pct"]) if pt.get("bucket_max_dd_pct") is not None else 0.0,
+            )
+            for pt in equity_curve
+        ),
+        default=0.0,
+    )
+    sharpe_ratio, sortino_ratio, sharpe_method = compute_risk_ratios(daily_pnl)
 
     summary = {
         "initial_capital": round(initial_capital_val, 2),

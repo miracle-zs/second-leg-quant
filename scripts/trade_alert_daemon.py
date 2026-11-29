@@ -142,8 +142,8 @@ def load_config(env_path: Optional[Path] = None) -> dict[str, Any]:
 class _SqliteStore:
     """Shared SQLite WAL BEGIN IMMEDIATE transaction manager for daemon stores."""
 
-    def __init__(self, database: Optional[Path] = None):
-        self.database = Path(database) if database is not None else (resolve_database_path() or DEFAULT_DB_PATH)
+    def __init__(self, database: Path):
+        self.database = Path(database)
         self._tx_conn: Optional[sqlite3.Connection] = None
 
     @contextmanager
@@ -176,7 +176,7 @@ class _SqliteStore:
 class PositionStore(_SqliteStore):
     """基于 db_store.py 管理 open_positions 与只追加 position_history。"""
 
-    def __init__(self, database: Optional[Path] = None):
+    def __init__(self, database: Path):
         super().__init__(database)
         self._open_positions: list[dict[str, Any]] = []
         self._loaded: bool = False
@@ -321,7 +321,7 @@ class PositionStore(_SqliteStore):
 class ResonanceStateStore(_SqliteStore):
     """基于 db_store.py 管理 SQLite resonance_state 共振状态记忆。"""
 
-    def __init__(self, database: Optional[Path] = None):
+    def __init__(self, database: Path):
         super().__init__(database)
         self.data: Dict[str, Any] = db_store.default_resonance_state()
         self._state_loaded: bool = False
@@ -502,11 +502,7 @@ class TradeAlertDaemon:
 
     def __init__(self, cfg: dict[str, Any], dry_run: bool = False):
         self.cfg = cfg
-        self.database = (
-            Path(cfg["database_path"])
-            if cfg.get("database_path")
-            else (resolve_database_path() or DEFAULT_DB_PATH)
-        )
+        self.database = Path(cfg["database_path"])
         self.notifier = ServerChanNotifier(cfg.get("serverchan_sendkey", ""), dry_run=dry_run)
         self.state_store = ResonanceStateStore(self.database)
         self.pos_store = PositionStore(self.database)

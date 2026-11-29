@@ -105,7 +105,7 @@ class TestAccountAnalyticsFixes(unittest.TestCase):
 
             def fake_signed(endpoint, params=None):
                 if endpoint == "/fapi/v2/account":
-                    return {"totalWalletBalance": "477.91", "totalMarginBalance": "477.91"}
+                    return {"totalWalletBalance": "477.91", "totalMarginBalance": "477.91", "availableBalance": "477.91"}
                 if endpoint == "/fapi/v1/income":
                     s_t = int(params["startTime"])
                     e_t = int(params["endTime"])
@@ -135,7 +135,7 @@ class TestAccountAnalyticsFixes(unittest.TestCase):
             with patch.object(
                 engine,
                 "fetch_binance_data",
-                return_value=({"totalWalletBalance": "500", "totalMarginBalance": "500"}, [], status),
+                return_value=({"totalWalletBalance": "500", "totalMarginBalance": "500", "availableBalance": "500"}, [], status),
             ), patch.object(engine, "load_local_positions_store", return_value=([], [])), patch.object(
                 client, "_send_signed_request", return_value=[]
             ):
@@ -216,7 +216,7 @@ class TestAccountAnalyticsFixes(unittest.TestCase):
             with patch.object(
                 engine,
                 "fetch_binance_data",
-                return_value=({"totalWalletBalance": "1041.7", "totalMarginBalance": "1041.7"}, [], status),
+                return_value=({"totalWalletBalance": "1041.7", "totalMarginBalance": "1041.7", "availableBalance": "1041.7"}, [], status),
             ), patch.object(engine, "load_local_positions_store", return_value=([], [])), patch.object(
                 client,
                 "_send_signed_request",
@@ -726,7 +726,7 @@ class TestSecondPassRegressions(unittest.TestCase):
             with patch.object(
                 engine,
                 "fetch_binance_data",
-                return_value=({"totalWalletBalance": "115", "totalMarginBalance": "115"}, [], status),
+                return_value=({"totalWalletBalance": "115", "totalMarginBalance": "115", "availableBalance": "115"}, [], status),
             ), patch.object(engine, "load_local_positions_store", return_value=([], [])), patch.object(
                 client,
                 "_send_signed_request",
@@ -735,9 +735,7 @@ class TestSecondPassRegressions(unittest.TestCase):
                 report = engine.run(database=db_path)
 
         # Verify daily returns were computed against 100.0 (+20%, -4.17%), not 10000.0
-        expected_sharpe, expected_sortino, _ = qm.compute_risk_ratios(
-            report["daily_pnl"], 100.0
-        )
+        expected_sharpe, expected_sortino, _ = qm.compute_risk_ratios(report["daily_pnl"])
         self.assertEqual(report["summary"]["sharpe_ratio"], expected_sharpe)
         self.assertEqual(report["summary"]["sortino_ratio"], expected_sortino)
 

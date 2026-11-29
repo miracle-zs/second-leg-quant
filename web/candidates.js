@@ -17,7 +17,7 @@
     setButtonBusy,
     updateStatusBadge,
     createPollScheduler,
-    showToast: commonShowToast,
+    showToast,
     copyText: commonCopyText,
   } = Common;
 
@@ -207,12 +207,8 @@
     allBar: document.getElementById('kpi-all-bar'),
   };
 
-  function formatUpdatedAtBeijing(updatedAt) {
-    return formatBeijingTime(updatedAt, { suffix: ' (北京时间)' });
-  }
-
   function resolveHighTurnoverThreshold() {
-    const val = (getConfig() || {}).high_turnover_threshold;
+    const val = getConfig().high_turnover_threshold;
     highTurnoverThreshold = (isFiniteNum(val) && Number(val) > 0)
       ? Number(val)
       : DEFAULT_HIGH_TURNOVER_THRESHOLD;
@@ -225,10 +221,6 @@
     if (sortBinding) {
       sortBinding.syncAria(sortColumn, sortAsc);
     }
-  }
-
-  function showToast(msg) {
-    if (typeof commonShowToast === 'function') commonShowToast(msg);
   }
 
   function updateKpiCards(list) {
@@ -596,7 +588,7 @@
       currentVersion = payload.updated_at;
       lastSyncActivityAt = Date.now();
       if (poolUpdatedEl) {
-        const fullBeijing = formatUpdatedAtBeijing(currentVersion);
+        const fullBeijing = formatBeijingTime(currentVersion, { suffix: ' (北京时间)' });
         const shortUpdated = fullBeijing.replace(/^\d{4}-/, '');
         setIfChanged(poolUpdatedEl, 'textContent', `底池: ${shortUpdated}`);
         setIfChanged(poolUpdatedEl, 'title', `底池扫描时间: ${fullBeijing}`);

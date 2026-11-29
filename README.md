@@ -91,7 +91,7 @@ python3 scripts/sync_all.py
 # 启动看板 Web 与 JSON API 服务（默认监听 127.0.0.1:18083）
 python3 scripts/account_dashboard_api.py --database runs/account.sqlite3 --port 18083
 
-# 手动同步账户实盘快照到 SQLite
+# 手动同步账户实盘快照到 SQLite（需配置币安 API；失败时保留上次快照）
 python3 scripts/account_analytics_engine.py --database runs/account.sqlite3
 
 # 启动交易预警与风控守护后台进程 (10s 移动锁利巡检 + 15m 突破/止损确认)
@@ -111,6 +111,6 @@ python3 -m unittest discover -s tests -p "test_*.py"
 服务器使用单一 SQLite 文件（默认 `runs/account.sqlite3`，通过 `WAL` 模式支持并发读写）保存账户报表、资金流水、成交明细、候选池快照、在途持仓与共振状态。首次部署时可保留已有 `runs/account.sqlite3`。
 
 - `deploy/systemd/` 包含常驻风控守护进程（`ai-coin-selector.service`）、看板 HTTP 服务（`ai-coin-selector-account-api.service`，仅监听 `127.0.0.1:18083`）、每 5 分钟账户同步定时器（`ai-coin-selector-account-sync.{service,timer}`）和每小时候选池刷新定时器（`ai-coin-selector-refresh.{service,timer}`）。
-- `deploy/nginx/ai-coin-selector.locations.conf` 将 `/ai-coin-selector/` 统一反向代理至 `http://127.0.0.1:18083/`，由看板服务统一提供静态页面壳、`static/*` 资源与 `/api/*` JSON 接口，无需再向 Nginx 目录手动同步静态 HTML 文件。
+- `deploy/nginx/ai-coin-selector.locations.conf` 将页面和 `/api/*` 请求反向代理至 `http://127.0.0.1:18083/`，并通过 `alias` 从项目的 `web/` 目录直接提供 `static/*` 资源，无需向 Nginx 目录手动同步文件。
 - 所有脚本与 systemd 服务在运行前需配置项目目录下的 `.env`（含 `COIN_DATABASE=/opt/ai-coin-selector/runs/account.sqlite3` 或由 unit 注入），并确保 `runs/` 目录对服务用户 `ai-coin-selector` 可写。如需对公网暴露账户数据接口，建议在外层 HTTPS server 块配置访问控制。
 - Nginx 和 systemd 配置修改后分别执行 `nginx -t` 与 `systemd-analyze verify`。

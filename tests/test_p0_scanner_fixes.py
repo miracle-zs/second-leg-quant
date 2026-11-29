@@ -115,7 +115,15 @@ class TestQuantMetricsFixes(unittest.TestCase):
         )
         self.assertEqual(len(eq3), 2)
         self.assertEqual(eq3[-1]["drawdown_usd"], 0.0)
-        summary, _, _ = qm.calculate_quant_risk_metrics([], [], None, initial_capital=1000.0, equity_curve_override=eq3)
+        summary, _, _ = qm.calculate_quant_risk_metrics(
+            [],
+            [],
+            {"totalWalletBalance": "1400", "totalMarginBalance": "1400", "availableBalance": "1400"},
+            initial_capital=1000.0,
+            total_funding_fee=0.0,
+            daily_pnl=[],
+            equity_curve=eq3,
+        )
         self.assertEqual(summary["max_drawdown_usd"], 200.0)
 
     def test_duration_seconds_none_with_entry_time_and_invalid_closed_at(self) -> None:
@@ -133,7 +141,15 @@ class TestQuantMetricsFixes(unittest.TestCase):
                 "close_reason": "TP",
             }
         ]
-        summary, _, _ = qm.calculate_quant_risk_metrics(trades, [], None, initial_capital=1000.0)
+        summary, _, _ = qm.calculate_quant_risk_metrics(
+            trades,
+            [],
+            {"totalWalletBalance": "1000", "totalMarginBalance": "1000", "availableBalance": "1000"},
+            initial_capital=1000.0,
+            total_funding_fee=0.0,
+            daily_pnl=[],
+            equity_curve=[{"drawdown_usd": 0.0, "drawdown_pct": 0.0}],
+        )
         self.assertEqual(summary["avg_hold_duration_seconds"], 0)
         self.assertEqual(summary["avg_hold_duration_str"], "--")
 
@@ -546,34 +562,6 @@ class TestCrashEarlyNoFallbackRegressions(unittest.TestCase):
                 with self.assertRaises((KeyError, ValueError, TypeError)):
                     qm.aggregate_income_ledger([bad_item])
 
-        # build_trade_equity_curve: refuses to fabricate current_ms / UNKNOWN / '平仓'
-        with self.assertRaises(ValueError):
-            qm.build_trade_equity_curve(
-                [{"symbol": "BTCUSDT", "close_reason": "TP", "net_pnl": 10.0}],
-                1000.0,
-                0.0,
-            )
-        with self.assertRaises(KeyError):
-            qm.build_trade_equity_curve(
-                [{"close_reason": "TP", "net_pnl": 10.0, "closed_ts": 1000}],
-                1000.0,
-                0.0,
-            )
-        with self.assertRaises(KeyError):
-            qm.build_trade_equity_curve(
-                [{"symbol": "BTCUSDT", "net_pnl": 10.0, "closed_ts": 1000}],
-                1000.0,
-                0.0,
-            )
-        # Valid closed_at without closed_ts resolves exact timestamp instead of current_ms
-        eq, _, _ = qm.build_trade_equity_curve(
-            [{"symbol": "BTCUSDT", "close_reason": "TP", "net_pnl": 10.0, "closed_at": "2026-11-20 10:00:00"}],
-            1000.0,
-            0.0,
-            now_ms=1_900_000_000_000,
-        )
-        self.assertLess(eq[-2]["timestamp"], 1_900_000_000_000)
-
         # build_db_equity_curve: requires both totalMarginBalance and totalWalletBalance
         recording = {"start_ms": 1_800_000_000_000, "started_at": "2026-11-20 00:00:00", "initial_equity": 1000.0}
         with self.assertRaises(KeyError):
@@ -581,24 +569,36 @@ class TestCrashEarlyNoFallbackRegressions(unittest.TestCase):
         with self.assertRaises(KeyError):
             qm.build_db_equity_curve(recording, 1_800_000_000_000, None, {"totalMarginBalance": "1000"}, [])
 
-        # calculate_quant_risk_metrics: explicit initial_capital required, empty {} account_info & missing drawdown fields fail fast
+        # calculate_quant_risk_metrics: requires explicit summary inputs and a Binance account snapshot.
         with self.assertRaises(TypeError):
-            qm.calculate_quant_risk_metrics([], [], None)  # type: ignore[call-arg]
+            qm.calculate_quant_risk_metrics([], [], {})
         for bad_cap in (-10.0, float("nan"), True):
             with self.assertRaises(ValueError):
-                qm.calculate_quant_risk_metrics([], [], None, initial_capital=bad_cap)
-        with self.assertRaises(KeyError):
-            qm.calculate_quant_risk_metrics([], [], {}, initial_capital=1000.0)
-        with self.assertRaises(KeyError):
-            qm.calculate_quant_risk_metrics([], [], {"totalWalletBalance": "1000"}, initial_capital=1000.0)
+                qm.calculate_quant_risk_metrics(
+                    [], [], {}, initial_capital=bad_cap, total_funding_fee=0.0, daily_pnl=[], equity_curve=[]
+                )
         with self.assertRaises(KeyError):
             qm.calculate_quant_risk_metrics(
-                [], [], None, initial_capital=1000.0, equity_curve_override=[{"equity": 1000.0}]
+                [], [], {}, initial_capital=1000.0, total_funding_fee=0.0, daily_pnl=[],
+                equity_curve=[{"drawdown_usd": 0.0, "drawdown_pct": 0.0}],
+            )
+        with self.assertRaises(KeyError):
+            qm.calculate_quant_risk_metrics(
+                [], [], {"totalWalletBalance": "1000", "totalMarginBalance": "1000"},
+                initial_capital=1000.0, total_funding_fee=0.0, daily_pnl=[],
+                equity_curve=[{"drawdown_usd": 0.0, "drawdown_pct": 0.0}],
+            )
+        with self.assertRaises(KeyError):
+            qm.calculate_quant_risk_metrics(
+                [], [],
+                {"totalWalletBalance": "1000", "totalMarginBalance": "1000", "availableBalance": "1000"},
+                initial_capital=1000.0, total_funding_fee=0.0, daily_pnl=[],
+                equity_curve=[{"equity": 1000.0}],
             )
 
         # compute_risk_ratios: missing/empty date raises ValueError
         with self.assertRaises((KeyError, ValueError)):
-            qm.compute_risk_ratios([{"date": "", "net_pnl": 1.0}, {"date": "2026-11-20", "net_pnl": 2.0}], 1000.0)
+            qm.compute_risk_ratios([{"date": "", "net_pnl": 1.0}, {"date": "2026-11-20", "net_pnl": 2.0}])
 
     def test_tv_trendline_engine_fail_fast_on_corrupt_jwt_html_and_sources(self) -> None:
         # Corrupt/non-JWT tokens must raise ValueError instead of caching fallback exp

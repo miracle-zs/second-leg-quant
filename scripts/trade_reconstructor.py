@@ -247,7 +247,6 @@ def _precompute_both_zero_close(
                     tentative_lots
                     and not g_reduce_only
                     and g_fill_realized is not None
-                    and len(tentative_lots) == int(sum(1 for _ in tentative_lots))
                 ):
                     direction = 1.0 if pos_side == "LONG" else -1.0
                     lot_prices = [lp for _, _, lp in tentative_lots]

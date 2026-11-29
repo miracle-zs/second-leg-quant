@@ -408,12 +408,47 @@ class TestAPIPerfAndContractsP1(unittest.TestCase):
                 "source": "BINANCE_REALTIME",
             },
         ]
+        account_info = {
+            "totalWalletBalance": "1008.5",
+            "totalMarginBalance": "1013",
+            "availableBalance": "900",
+        }
+        recording_start_ms = 1_795_536_000_000
+        recording = {
+            "start_ms": recording_start_ms,
+            "started_at": "2026-11-25 00:00:00",
+            "initial_equity": 1000.0,
+        }
+        income = [
+            {"incomeType": "REALIZED_PNL", "time": 1_795_579_200_000, "income": "20", "asset": "USDT"},
+            {"incomeType": "COMMISSION", "time": 1_795_579_200_001, "income": "-0.9", "asset": "USDT"},
+            {"incomeType": "REALIZED_PNL", "time": 1_795_590_000_000, "income": "-10", "asset": "USDT"},
+            {"incomeType": "COMMISSION", "time": 1_795_590_000_001, "income": "-0.6", "asset": "USDT"},
+        ]
+        income_agg = qm.aggregate_income_ledger(income)
+        equity_curve, _ = qm.build_db_equity_curve(
+            recording,
+            recording_start_ms,
+            None,
+            account_info,
+            income_agg["transfers"],
+            now_ms=1_795_593_600_000,
+        )
+        daily_pnl = qm.build_db_daily_pnl(
+            income,
+            trades,
+            recording["initial_equity"],
+            income_agg=income_agg,
+            start_ms=recording_start_ms,
+        )
         summary, equity_curve, daily_pnl = qm.calculate_quant_risk_metrics(
             trades,
             [],
-            None,
-            initial_capital=1000.0,
-            total_funding_fee=-0.25,
+            account_info,
+            initial_capital=recording["initial_equity"],
+            total_funding_fee=income_agg["funding_fee_usdt"],
+            daily_pnl=daily_pnl,
+            equity_curve=equity_curve,
         )
         pnl_distribution = qm.build_pnl_distribution(trades)
         report = {

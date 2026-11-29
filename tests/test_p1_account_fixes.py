@@ -461,7 +461,7 @@ class TestAccountP1Fixes(unittest.TestCase):
 
               // Legacy/incomplete summary missing win_count -> friendly error banner + retry button
               payload2 = {
-                api_status: { mode: 'OFFLINE_FALLBACK' },
+                api_status: { mode: 'BINANCE_REALTIME' },
                 summary: { winning_trades: 3 },
                 active_positions: [],
                 trade_history: [],

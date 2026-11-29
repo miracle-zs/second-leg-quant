@@ -103,7 +103,6 @@ class TestAccountP2BackendAlignment(unittest.TestCase):
                     "trendline_label": "TL#0 (0.5200 -> 0.4900)",
                 }
             ],
-            positions_available=True,
         )
         self.assertEqual(len(merged), 1)
         self.assertEqual(merged[0]["trendline_id"], 0)
@@ -236,8 +235,8 @@ class TestAccountP2FrontendStatic(unittest.TestCase):
         self.assertNotIn("空仓在岸", js)
         self.assertIn("当前空仓", js)
 
-        # #25: Consumes Common.EXT_ARROW_SVG / getExtArrowSvg, Common.debounce, Common.bindSortButtons
-        self.assertIn("Common.EXT_ARROW_SVG", js)
+        # #25: Consumes the required Common helpers.
+        self.assertIn("Common.getExtArrowSvg", js)
         self.assertIn("Common.debounce", js)
         self.assertIn("Common.bindSortButtons", js)
 
@@ -268,7 +267,7 @@ class TestAccountP2FrontendStatic(unittest.TestCase):
 class TestAccountP2RuntimeVM(unittest.TestCase):
     """Node VM runtime tests for web/account.js P2 behavior (#22, #25, #26, #28, #29)."""
 
-    def test_account_js_p2_runtime_behavior_with_fallback_and_shared_common(self):
+    def test_account_js_p2_runtime_behavior_with_shared_common(self):
         node_bin = shutil.which("node")
         self.assertIsNotNone(node_bin, "node is required for account.js runtime tests")
 
@@ -327,7 +326,7 @@ class TestAccountP2RuntimeVM(unittest.TestCase):
 
             (async () => {
               // --------------------------------------------------------------
-              // Case 1: With current common.js (fallback path for debounce/bindSortButtons/EXT_ARROW_SVG)
+              // Case 1: The required helpers exported by common.js
               // --------------------------------------------------------------
               const els = {};
               const sortableHeaders = ['closed_ts', 'symbol', 'net_pnl', 'pnl_pct'].map((col) => {
@@ -537,7 +536,7 @@ class TestAccountP2RuntimeVM(unittest.TestCase):
               assert.strictEqual(sortableHeaders[1].hasAttribute('aria-sort'), false);
 
               // --------------------------------------------------------------
-              // Case 2: When SecondLegCommon provides EXT_ARROW_SVG, debounce, bindSortButtons
+              // Case 2: When SecondLegCommon provides the required helpers
               // --------------------------------------------------------------
               let debounceCalled = 0;
               let cancelCalled = 0;
@@ -568,8 +567,7 @@ class TestAccountP2RuntimeVM(unittest.TestCase):
               vm.runInNewContext(commonCode, winShared);
               winShared.SecondLegCommon = Object.freeze({
                 ...winShared.SecondLegCommon,
-                EXT_ARROW_SVG: '<svg data-shared-arrow="1"></svg>',
-                getExtArrowSvg: undefined,
+                getExtArrowSvg: () => '<svg data-shared-arrow="1"></svg>',
                 escapeHtml: (v) => String(v ?? ''),
                 isFiniteNum: (v) => typeof v === 'number' ? Number.isFinite(v) : (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))),
                 formatCryptoPrice: (v) => String(v),

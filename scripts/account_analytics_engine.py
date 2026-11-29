@@ -44,7 +44,6 @@ from quant_metrics import (  # noqa: E402
     calculate_quant_risk_metrics,
 )
 from trade_enrichment import (  # noqa: E402
-    enrich_trade_record,
     merge_active_positions,
     parse_to_timestamp,
 )
@@ -59,18 +58,9 @@ class AccountAnalyticsEngine:
     def __init__(
         self,
         client: Optional[Any] = None,
-        initial_capital: Optional[float] = None,
         fee_rate: float = 0.0005,
         default_leverage: Optional[int] = None,
-        offline_mode: bool = False,
     ) -> None:
-        if initial_capital is not None:
-            cap_val = float(initial_capital)
-            if not math.isfinite(cap_val) or cap_val <= 0:
-                raise ValueError(f"initial_capital must be a positive finite number, got {initial_capital!r}")
-            self.initial_capital: Optional[float] = cap_val
-        else:
-            self.initial_capital = None
         self.fee_rate = float(fee_rate)
         if default_leverage is not None:
             lev_val = int(default_leverage)
@@ -79,14 +69,7 @@ class AccountAnalyticsEngine:
             self.default_leverage: Optional[int] = lev_val
         else:
             self.default_leverage = None
-        self.offline_mode = bool(offline_mode)
-
-        if client is not None:
-            self.client = client
-        elif not self.offline_mode:
-            self.client = BinanceFuturesClient.from_env()
-        else:
-            self.client = None
+        self.client = client if client is not None else BinanceFuturesClient.from_env()
 
     def fetch_binance_data(self) -> Tuple[Optional[dict], List[dict], dict]:
         """
@@ -99,16 +82,12 @@ class AccountAnalyticsEngine:
             "positions_available": False,
             "income_available": False,
             "status_code": 0,
-            "message": "Offline Mode / Client Unconfigured",
-            "mode": "OFFLINE_FALLBACK",
+            "message": "Binance account request failed",
+            "mode": "API_ERROR",
             "last_sync": get_beijing_time_str(),
         }
 
-        if self.offline_mode:
-            logger.info("ℹ️ 运行在离线/本地回退模式 (Offline Mode)。")
-            return None, [], api_status
-
-        if not self.client or not self.client.is_configured():
+        if not self.client.is_configured():
             api_status["status_code"] = "NOT_CONFIGURED"
             api_status["message"] = "Binance API keys not configured"
             api_status["mode"] = "NOT_CONFIGURED"
@@ -129,7 +108,7 @@ class AccountAnalyticsEngine:
             code = e.code if isinstance(e, BinanceAPIError) and e.code is not None else -1
             api_status["status_code"] = code
             api_status["message"] = str(e)
-            logger.warning("⚠️ 币安 /fapi/v2/account 请求异常 [%s]: %s，降级至本地离线模式。", code, e)
+            logger.warning("⚠️ 币安 /fapi/v2/account 请求异常 [%s]: %s。", code, e)
             return None, [], api_status
 
         active_positions_binance: List[dict] = []
@@ -164,7 +143,7 @@ class AccountAnalyticsEngine:
         self, database: Optional[Path] = None
     ) -> Tuple[List[dict], List[dict]]:
         """Load open positions and closed position history from SQLite (`db_store`)."""
-        db_path = Path(database) if database is not None else (resolve_database_path() or DEFAULT_DB_PATH)
+        db_path = resolve_database_path(database) or DEFAULT_DB_PATH
         return (
             db_store.load_open_positions(db_path),
             db_store.load_position_history(db_path),
@@ -177,161 +156,117 @@ class AccountAnalyticsEngine:
         recording_start_ms: Optional[int] = None,
     ) -> dict:
         """执行账户数据拉取、交易重构、风控指标核算并持久化到 SQLite。"""
-        db_path = Path(database) if database is not None else (resolve_database_path() or DEFAULT_DB_PATH)
+        db_path = resolve_database_path(database) or DEFAULT_DB_PATH
 
         account_info, active_positions_binance, api_status = self.fetch_binance_data()
 
-        previous_report: Optional[Dict[str, Any]] = None
-        recording: Optional[Dict[str, Any]] = None
-        income_list: List[dict] = []
-        fills_list: List[dict] = []
-        new_income: List[dict] = []
-        new_fills: List[dict] = []
-        effective_recording_start_ms = recording_start_ms
-
-        if not self.offline_mode:
-            if api_status["mode"] == "NOT_CONFIGURED":
-                raise BinanceAPIError(
-                    "币安 API 凭证未配置 (NOT_CONFIGURED)；如需本地离线分析请传入 --offline",
-                    code="NOT_CONFIGURED",
-                )
-            if api_status["mode"] != "BINANCE_SNAPSHOT_PENDING_INCOME":
-                detail = (
-                    api_status.get("positions_error")
-                    or api_status.get("message")
-                    or "Unknown error"
-                )
-                code = api_status.get("status_code")
-                raise RuntimeError(
-                    f"币安账户快照不完整 [{code}]: {detail}（保留上一次完整实盘快照）"
-                )
-            assert account_info is not None
-            (
-                recording,
-                income_list,
-                fills_list,
-                new_income,
-                new_fills,
-                previous_report,
-                effective_recording_start_ms,
-            ) = sync_db_ledger(
-                self.client,
-                db_path,
-                account_info,
-                active_positions_binance,
-                recording_start_ms,
+        if api_status["mode"] == "NOT_CONFIGURED":
+            raise BinanceAPIError(
+                "币安 API 凭证未配置 (NOT_CONFIGURED)",
+                code="NOT_CONFIGURED",
             )
-            api_status["income_available"] = True
-            api_status["mode"] = "BINANCE_REALTIME"
-            api_status["message"] = "Connected to Binance Live Futures API"
+        if api_status["mode"] != "BINANCE_SNAPSHOT_PENDING_INCOME":
+            detail = (
+                api_status.get("positions_error")
+                or api_status.get("message")
+                or "Unknown error"
+            )
+            code = api_status.get("status_code")
+            raise RuntimeError(
+                f"币安账户快照不完整 [{code}]: {detail}（保留上一次完整实盘快照）"
+            )
+        assert account_info is not None
+        (
+            recording,
+            income_list,
+            fills_list,
+            new_income,
+            new_fills,
+            previous_report,
+            effective_recording_start_ms,
+        ) = sync_db_ledger(
+            self.client,
+            db_path,
+            account_info,
+            active_positions_binance,
+            recording_start_ms,
+        )
+        api_status["income_available"] = True
+        api_status["mode"] = "BINANCE_REALTIME"
+        api_status["message"] = "Connected to Binance Live Futures API"
 
         local_positions, local_history = self.load_local_positions_store(db_path)
-        if recording is not None:
-            cutoff = int(recording["start_ms"])
-            income_list = [item for item in income_list if int(item["time"]) >= cutoff]
-            filtered_local: List[dict] = []
-            for trade in local_history:
-                raw_closed = trade.get("closed_at")
-                ts = parse_to_timestamp(raw_closed)
-                if ts is None:
-                    raise ValueError(
-                        f"Local position_history record for {trade.get('symbol')!r} has missing or unparseable closed_at: {raw_closed!r}"
-                    )
-                if ts * 1000 >= cutoff:
-                    filtered_local.append(trade)
-            local_history = filtered_local
+        cutoff = int(recording["start_ms"])
+        income_list = [item for item in income_list if int(item["time"]) >= cutoff]
+        filtered_local: List[dict] = []
+        for trade in local_history:
+            raw_closed = trade.get("closed_at")
+            ts = parse_to_timestamp(raw_closed)
+            if ts is None:
+                raise ValueError(
+                    f"Local position_history record for {trade.get('symbol')!r} has missing or unparseable closed_at: {raw_closed!r}"
+                )
+            if ts * 1000 >= cutoff:
+                filtered_local.append(trade)
+        local_history = filtered_local
 
         active_positions = merge_active_positions(
             active_positions_binance,
             local_positions,
-            api_status["positions_available"],
             default_leverage=self.default_leverage,
         )
 
-        open_position_fee = 0.0
-        if recording is not None:
-            assert account_info is not None
-            trade_history, open_position_fee = reconstruct_binance_trades(
-                income_list,
-                local_history,
-                fills=fills_list,
-                fee_rate=self.fee_rate,
-                default_leverage=self.default_leverage,
-            )
-            income_agg = aggregate_income_ledger(income_list, start_ms=cutoff)
-            funding_fee_usdt = float(income_agg["funding_fee_usdt"])
-            initial_equity = float(recording["initial_equity"])
-            if not math.isfinite(initial_equity) or initial_equity < 0:
-                raise ValueError(f"Invalid recording.initial_equity: {recording['initial_equity']!r}")
-            curve_now_ms = (
-                int(recording["ledger_synced_until_ms"])
-                if recording.get("ledger_synced_until_ms") is not None
-                else None
-            )
-            equity_curve_db, net_flow = build_db_equity_curve(
-                recording,
-                effective_recording_start_ms,
-                previous_report,
-                account_info,
-                income_agg["transfers"],
-                now_ms=curve_now_ms,
-            )
-            daily_pnl_db = build_db_daily_pnl(
-                income_list,
-                trade_history,
-                initial_equity,
-                income_agg=income_agg,
-                start_ms=cutoff,
-            )
-            summary, equity_curve, daily_pnl = calculate_quant_risk_metrics(
-                trades=trade_history,
-                active_positions=active_positions,
-                account_info=account_info,
-                initial_capital=initial_equity,
-                total_funding_fee=funding_fee_usdt,
-                daily_pnl_override=daily_pnl_db,
-                equity_curve_override=equity_curve_db,
-            )
-            equity_now = float(account_info["totalMarginBalance"])
-            capital_base = initial_equity + max(0.0, net_flow)
-            summary["initial_capital"] = round(initial_equity, 2)
-            summary["total_return_pct"] = (
-                round((equity_now - initial_equity - net_flow) / capital_base * 100.0, 2)
-                if capital_base > 0
-                else 0.0
-            )
-            summary["net_external_transfers"] = round(net_flow, 4)
-            principal_source = "recording_start"
-        else:
-            trade_history = [
-                enrich_trade_record(
-                    t, idx, fee_rate=self.fee_rate, default_leverage=self.default_leverage
-                )
-                for idx, t in enumerate(local_history)
-            ]
-            income_agg = aggregate_income_ledger(())
-            if self.initial_capital is not None:
-                offline_initial_capital = self.initial_capital
-                principal_source = "configured"
-            else:
-                persisted_recording = db_store.load_recording(db_path)
-                if persisted_recording is not None:
-                    offline_initial_capital = float(persisted_recording["initial_equity"])
-                    if not math.isfinite(offline_initial_capital) or offline_initial_capital <= 0:
-                        raise ValueError(
-                            f"Invalid persisted recording.initial_equity: {persisted_recording['initial_equity']!r}"
-                        )
-                    principal_source = "recording_start"
-                else:
-                    raise ValueError(
-                        "离线模式需要显式传入 --initial-capital（或数据库中已存在有效的 account_recording）"
-                    )
-            summary, equity_curve, daily_pnl = calculate_quant_risk_metrics(
-                trades=trade_history,
-                active_positions=active_positions,
-                account_info=None,
-                initial_capital=offline_initial_capital,
-            )
+        trade_history, open_position_fee = reconstruct_binance_trades(
+            income_list,
+            local_history,
+            fills=fills_list,
+            fee_rate=self.fee_rate,
+            default_leverage=self.default_leverage,
+        )
+        income_agg = aggregate_income_ledger(income_list, start_ms=cutoff)
+        funding_fee_usdt = float(income_agg["funding_fee_usdt"])
+        initial_equity = float(recording["initial_equity"])
+        if not math.isfinite(initial_equity) or initial_equity < 0:
+            raise ValueError(f"Invalid recording.initial_equity: {recording['initial_equity']!r}")
+        curve_now_ms = (
+            int(recording["ledger_synced_until_ms"])
+            if recording.get("ledger_synced_until_ms") is not None
+            else None
+        )
+        equity_curve_db, net_flow = build_db_equity_curve(
+            recording,
+            effective_recording_start_ms,
+            previous_report,
+            account_info,
+            income_agg["transfers"],
+            now_ms=curve_now_ms,
+        )
+        daily_pnl_db = build_db_daily_pnl(
+            income_list,
+            trade_history,
+            initial_equity,
+            income_agg=income_agg,
+            start_ms=cutoff,
+        )
+        summary, equity_curve, daily_pnl = calculate_quant_risk_metrics(
+            trades=trade_history,
+            active_positions=active_positions,
+            account_info=account_info,
+            initial_capital=initial_equity,
+            total_funding_fee=funding_fee_usdt,
+            daily_pnl=daily_pnl_db,
+            equity_curve=equity_curve_db,
+        )
+        equity_now = float(account_info["totalMarginBalance"])
+        capital_base = initial_equity + max(0.0, net_flow)
+        summary["initial_capital"] = round(initial_equity, 2)
+        summary["total_return_pct"] = (
+            round((equity_now - initial_equity - net_flow) / capital_base * 100.0, 2)
+            if capital_base > 0
+            else 0.0
+        )
+        summary["net_external_transfers"] = round(net_flow, 4)
+        principal_source = "recording_start"
 
         income_breakdown = build_income_breakdown(
             summary=summary,
@@ -344,11 +279,8 @@ class AccountAnalyticsEngine:
         report: Dict[str, Any] = {
             "version": 1,
             "generated_at": get_beijing_time_str(),
-            "data_source": {
-                "BINANCE_REALTIME": "BINANCE_API",
-                "OFFLINE_FALLBACK": "LOCAL_OFFLINE_FALLBACK",
-            }[api_status["mode"]],
-            "positions_source": "BINANCE_API" if api_status["positions_available"] else "LOCAL_CACHE",
+            "data_source": "BINANCE_API",
+            "positions_source": "BINANCE_API",
             "api_status": api_status,
             "summary": summary,
             "active_positions": active_positions,
@@ -358,8 +290,7 @@ class AccountAnalyticsEngine:
             "pnl_distribution": build_pnl_distribution(trade_history),
             "income_breakdown": income_breakdown,
         }
-        if recording is not None:
-            report["recording"] = recording
+        report["recording"] = recording
 
         db_store.publish_report(db_path, report, new_income, new_fills)
         logger.info("✅ 账户实盘快照已写入 SQLite: %s", db_path)
@@ -369,14 +300,13 @@ class AccountAnalyticsEngine:
 def print_cli_summary(report: Mapping[str, Any]) -> None:
     """格式化打印终端量化风控仪表盘。"""
     summary = report["summary"]
-    api_status = report["api_status"]
     active_positions = report["active_positions"]
     trade_history = report["trade_history"]
 
     print("\n" + "=" * 78)
     print(" 🚀 币安合约账户量化风控指标与交易评测仪表盘 (HUD)")
     print("=" * 78)
-    print(f" 状态模式: {'🟢 币安实盘在线' if api_status['connected'] else '🟡 本地离线容灾回退'} | 更新时间: {report['generated_at']}")
+    print(f" 状态模式: 🟢 币安实盘在线 | 更新时间: {report['generated_at']}")
     print("-" * 78)
 
     eq = summary["total_equity"]
@@ -464,13 +394,6 @@ def main() -> None:
         type=Path,
         help="将完整实盘快照保存到 SQLite (默认: COIN_DATABASE 或 runs/account.sqlite3)",
     )
-    parser.add_argument(
-        "--initial-capital",
-        type=float,
-        default=None,
-        help="初始基准资金 (USDT)",
-    )
-    parser.add_argument("--offline", action="store_true", help="强制启用离线回退模式 (不请求网络)")
     parser.add_argument("--json", action="store_true", help="仅输出 JSON 内容到终端")
     parser.add_argument("--summary", action="store_true", help="打印终端量化风控摘要")
     parser.add_argument("--recording-start-ms", type=int, help="开始记录的 Unix 时间戳（毫秒）")
@@ -479,10 +402,7 @@ def main() -> None:
     db_path = resolve_database_path(args.database) or DEFAULT_DB_PATH
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
-    engine = AccountAnalyticsEngine(
-        initial_capital=args.initial_capital,
-        offline_mode=args.offline,
-    )
+    engine = AccountAnalyticsEngine()
     report = engine.run(
         database=db_path,
         recording_start_ms=args.recording_start_ms,
