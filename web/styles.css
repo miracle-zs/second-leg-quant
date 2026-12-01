@@ -301,6 +301,10 @@ a[data-tv-layout-link][data-tv-pending="error"] {
   .price-flash-down {
     animation: none;
   }
+
+  .sym-pos-bar {
+    transition: none;
+  }
 }
 
 /* Sortable Table Headers & Accessible Sort Buttons */
@@ -391,9 +395,39 @@ th[aria-sort="descending"] .sort-icon .arrow-up {
   box-shadow: 0 1px 0 var(--border-hairline);
 }
 
+#candidates-table-scroll {
+  contain: layout style;
+}
+
 #candidates-table {
   border-collapse: separate;
   border-spacing: 0;
+}
+
+#candidates-table .col-actions {
+  width: 1%;
+  white-space: nowrap;
+}
+
+#candidates-table .col-ema {
+  min-width: 108px;
+}
+
+#candidates-table .sticky-rank-col {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 5;
+  width: 2.25rem;
+  min-width: 2.25rem;
+  max-width: 2.25rem;
+  background-color: var(--bg-plate);
+  transition: background-color 120ms ease;
+}
+
+#candidates-table thead th.sticky-rank-col {
+  z-index: 21;
+  background-color: var(--bg-header);
+  box-shadow: 0 1px 0 var(--border-hairline);
 }
 
 #candidates-table .sticky-col {
@@ -419,6 +453,7 @@ th[aria-sort="descending"] .sort-icon .arrow-up {
   background-color: var(--bg-row-hover);
 }
 
+#candidates-table tbody tr:hover td.sticky-rank-col,
 #candidates-table tbody tr:hover th.sticky-col {
   background-color: var(--bg-row-hover);
 }
@@ -427,7 +462,8 @@ th[aria-sort="descending"] .sort-icon .arrow-up {
   background-color: rgba(242, 85, 101, 0.045);
 }
 
-#candidates-table tbody tr.resonance-neg-row:not(:hover) th.sticky-col {
+#candidates-table tbody tr.resonance-neg-row:not(:hover):not([data-selected="true"]) td.sticky-rank-col,
+#candidates-table tbody tr.resonance-neg-row:not(:hover):not([data-selected="true"]) th.sticky-col {
   background-color: var(--bg-resonance-neg);
 }
 
@@ -435,7 +471,8 @@ th[aria-sort="descending"] .sort-icon .arrow-up {
   background-color: rgba(240, 180, 41, 0.04);
 }
 
-#candidates-table tbody tr.resonance-gold-row:not(:hover) th.sticky-col {
+#candidates-table tbody tr.resonance-gold-row:not(:hover):not([data-selected="true"]) td.sticky-rank-col,
+#candidates-table tbody tr.resonance-gold-row:not(:hover):not([data-selected="true"]) th.sticky-col {
   background-color: var(--bg-resonance-gold);
 }
 
@@ -449,22 +486,27 @@ th[aria-sort="descending"] .sort-icon .arrow-up {
   color: var(--ink-amber);
 }
 
-/* Borderless Quiet Row Micro-Actions (Reveal full contrast on row hover) */
+.sym-pos-bar {
+  transition: width 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Quiet Row Micro-Actions (Subtle at rest, crisp controls on hover / selection / keyboard focus) */
 .row-micro-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  min-height: 26px;
-  padding: 3px 6px;
+  min-height: 24px;
+  padding: 2px 6px;
   border-radius: 3px;
   font-size: 11px;
   line-height: 1.35;
   font-weight: 500;
   color: var(--ink-muted);
-  background: transparent;
-  border: 0;
-  transition: color 120ms ease, background-color 120ms ease;
+  background-color: transparent;
+  border: 1px solid transparent;
+  opacity: 0.55;
+  transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease, border-color 120ms ease;
 }
 
 .row-micro-btn::after {
@@ -474,14 +516,44 @@ th[aria-sort="descending"] .sort-icon .arrow-up {
   inset-inline: -2px;
 }
 
-#candidates-table tbody tr:hover .row-micro-btn {
+#candidates-table tbody tr:hover .row-micro-btn,
+#candidates-table tbody tr:focus-within .row-micro-btn,
+#candidates-table tbody tr[data-selected="true"] .row-micro-btn {
+  opacity: 1;
   color: var(--ink-secondary);
+  background-color: var(--bg-plate-elevated);
+  border-color: var(--border-control);
 }
 
 #candidates-table tbody tr:hover .row-micro-btn:hover,
-.row-micro-btn:hover {
+#candidates-table tbody tr:focus-within .row-micro-btn:hover,
+#candidates-table tbody tr[data-selected="true"] .row-micro-btn:hover,
+.row-micro-btn:hover,
+.row-micro-btn:focus-visible {
+  opacity: 1;
   color: var(--ink-primary);
-  background-color: rgba(50, 64, 85, 0.45);
+  background-color: #1d2736;
+  border-color: #3b4d66;
+}
+
+#candidates-table tbody tr .row-micro-btn.is-copied,
+#candidates-table tbody tr:hover .row-micro-btn.is-copied,
+#candidates-table tbody tr:hover .row-micro-btn.is-copied:hover,
+#candidates-table tbody tr[data-selected="true"] .row-micro-btn.is-copied,
+.row-micro-btn.is-copied {
+  opacity: 1;
+  color: var(--ink-emerald);
+  background-color: rgba(34, 197, 139, 0.1);
+  border-color: rgba(34, 197, 139, 0.4);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .row-micro-btn {
+    opacity: 0.92;
+    color: var(--ink-secondary);
+    background-color: var(--bg-plate-elevated);
+    border-color: var(--border-control);
+  }
 }
 
 .row-symbol-btn {
@@ -498,7 +570,8 @@ th[aria-sort="descending"] .sort-icon .arrow-up {
 }
 
 .row-symbol-btn:hover,
-#candidates-table tbody tr:hover .row-symbol-btn {
+#candidates-table tbody tr:hover .row-symbol-btn,
+#candidates-table tbody tr[data-selected="true"] .row-symbol-btn {
   background-color: rgba(59, 130, 246, 0.12);
 }
 
@@ -508,7 +581,7 @@ th[aria-sort="descending"] .sort-icon .arrow-up {
 }
 
 #candidates-table tbody tr[data-selected="true"] {
-  background-color: var(--bg-plate-selected);
+  background-color: var(--bg-plate-active);
 }
 
 #candidates-table tbody tr[data-selected="true"] > td,
@@ -516,12 +589,35 @@ th[aria-sort="descending"] .sort-icon .arrow-up {
   box-shadow: inset 0 1px 0 rgba(59, 130, 246, 0.45), inset 0 -1px 0 rgba(59, 130, 246, 0.45);
 }
 
+#candidates-table tbody tr[data-selected="true"] td.sticky-rank-col,
 #candidates-table tbody tr[data-selected="true"] th.sticky-col {
-  background-color: var(--bg-plate-selected);
+  background-color: var(--bg-plate-active);
 }
 
-#candidates-table tbody tr[data-selected="true"] .row-micro-btn {
-  color: var(--ink-secondary);
+#candidates-table tbody tr[data-selected="true"] th.sticky-col {
+  box-shadow: inset 0 1px 0 rgba(59, 130, 246, 0.45), inset 0 -1px 0 rgba(59, 130, 246, 0.45), inset -1px 0 0 var(--border-hairline), 4px 0 10px -6px rgba(0, 0, 0, 0.55);
+}
+
+#candidates-table tbody tr.resonance-neg-row[data-selected="true"] > td:first-child {
+  box-shadow: inset 1px 0 0 var(--sig-crimson), inset 0 1px 0 rgba(59, 130, 246, 0.45), inset 0 -1px 0 rgba(59, 130, 246, 0.45);
+}
+
+#candidates-table tbody tr.resonance-gold-row[data-selected="true"] > td:first-child {
+  box-shadow: inset 1px 0 0 var(--sig-amber), inset 0 1px 0 rgba(59, 130, 246, 0.45), inset 0 -1px 0 rgba(59, 130, 246, 0.45);
+}
+
+.candidates-footer-keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.candidates-footer-key-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
 }
 
 .filter-chip-btn {

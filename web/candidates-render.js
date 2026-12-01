@@ -16,6 +16,7 @@
   const DEFAULT_HIGH_TURNOVER_THRESHOLD = 1.5;
   const MAX_CONCURRENT_PRICE_FLASH = 24;
   const priceFlashTimers = new WeakMap();
+  const selectedSymByMap = new WeakMap();
 
   function isValidFundingIntervalHours(val) {
     if (!isFiniteNum(val)) return false;
@@ -196,12 +197,6 @@
     }
   }
 
-  function getRankStickyBg(c) {
-    if (c.is_resonance && c.is_neg_funding) return '#16141c';
-    if (c.is_resonance) return '#16181d';
-    return '#10151d';
-  }
-
   function getResBadgeProps(c) {
     if (c.is_resonance && c.is_neg_funding) {
       return {
@@ -224,75 +219,114 @@
     };
   }
 
+  function pushTop2(pair, item, metric, isMax) {
+    if (pair.length === 0) {
+      pair.push({ item, metric });
+      return;
+    }
+    const betterThan0 = isMax ? metric > pair[0].metric : metric < pair[0].metric;
+    if (betterThan0) {
+      pair[1] = pair[0];
+      pair[0] = { item, metric };
+    } else if (pair.length === 1 || (isMax ? metric > pair[1].metric : metric < pair[1].metric)) {
+      pair[1] = { item, metric };
+    }
+  }
+
   function updateKpiCards(kpiEls, list, highTurnoverThreshold) {
     const total = list.length;
-    const resonance = list.filter((c) => c.is_resonance);
-    const negRes = resonance.filter((c) => c.is_neg_funding);
-    const pureResCount = resonance.length - negRes.length;
-    const negFr = list.filter((c) => c.is_neg_funding);
-    const highTr = list.filter((c) => c.is_high_turnover);
-    const emaBull = list.filter((c) => c.is_ema_bull);
-    const overflow = list.filter((c) => Boolean(c.is_overflow_7d));
+    let resonanceCount = 0;
+    let negResCount = 0;
+    let negFrCount = 0;
+    let highTrCount = 0;
+    let emaBullCount = 0;
+    let overflowCount = 0;
+    const sampleResSyms = [];
+    const topNeg = [];
+    const topTr = [];
+    const topEma = [];
 
-    const sampleRes = resonance.slice(0, 3).map((c) => c.symbol.replace(/USDT$/, '')).join(' · ') || '--';
-    const sampleNeg = negFr
-      .filter((c) => isFiniteNum(c.funding_rate_4h_pct))
-      .sort((a, b) => Number(a.funding_rate_4h_pct) - Number(b.funding_rate_4h_pct))
-      .slice(0, 2)
-      .map((c) => `${c.symbol.replace(/USDT$/, '')}(${formatSignedPct(c.funding_rate_4h_pct, 2)})`)
+    for (let i = 0; i < total; i += 1) {
+      const c = list[i];
+      if (c.is_resonance) {
+        resonanceCount += 1;
+        if (c.is_neg_funding) negResCount += 1;
+        if (sampleResSyms.length < 3) sampleResSyms.push(c.symbol.replace(/USDT$/, ''));
+      }
+      if (c.is_neg_funding) {
+        negFrCount += 1;
+        if (isFiniteNum(c.funding_rate_4h_pct)) {
+          pushTop2(topNeg, c, Number(c.funding_rate_4h_pct), false);
+        }
+      }
+      if (c.is_high_turnover) {
+        highTrCount += 1;
+        if (isFiniteNum(c.turnover_ratio)) {
+          pushTop2(topTr, c, Number(c.turnover_ratio), true);
+        }
+      }
+      if (c.is_ema_bull) {
+        emaBullCount += 1;
+        if (isFiniteNum(c.ema_spread_pct)) {
+          pushTop2(topEma, c, Number(c.ema_spread_pct), true);
+        }
+      }
+      if (c.is_overflow_7d) {
+        overflowCount += 1;
+      }
+    }
+
+    const pureResCount = resonanceCount - negResCount;
+    const sampleRes = sampleResSyms.join(' · ') || '--';
+    const sampleNeg = topNeg
+      .map(({ item }) => `${item.symbol.replace(/USDT$/, '')}(${formatSignedPct(item.funding_rate_4h_pct, 2)})`)
       .join('、') || '--';
-    const sampleTr = highTr
-      .filter((c) => isFiniteNum(c.turnover_ratio))
-      .sort((a, b) => Number(b.turnover_ratio) - Number(a.turnover_ratio))
-      .slice(0, 2)
-      .map((c) => `${c.symbol.replace(/USDT$/, '')}(${Number(c.turnover_ratio).toFixed(1)}x)`)
+    const sampleTr = topTr
+      .map(({ item }) => `${item.symbol.replace(/USDT$/, '')}(${Number(item.turnover_ratio).toFixed(1)}x)`)
       .join('、') || '--';
-    const sampleEma = emaBull
-      .filter((c) => isFiniteNum(c.ema_spread_pct))
-      .sort((a, b) => Number(b.ema_spread_pct) - Number(a.ema_spread_pct))
-      .slice(0, 2)
-      .map((c) => `${c.symbol.replace(/USDT$/, '')}(${formatSignedPct(c.ema_spread_pct, 1)})`)
+    const sampleEma = topEma
+      .map(({ item }) => `${item.symbol.replace(/USDT$/, '')}(${formatSignedPct(item.ema_spread_pct, 1)})`)
       .join('、') || '--';
 
     const pctLabel = (cnt) => (total > 0 ? `${((cnt / total) * 100).toFixed(1)}%` : '--');
     const pctWidth = (cnt) => (total > 0 ? `${Math.min(100, (cnt / total) * 100).toFixed(1)}%` : '0%');
 
-    setIfChanged(kpiEls.resCount, 'textContent', String(resonance.length));
-    setIfChanged(kpiEls.resSub, 'textContent', `${pureResCount} 黄金 / ${negRes.length} 贴水`);
-    setIfChanged(kpiEls.resPct, 'textContent', pctLabel(resonance.length));
-    if (kpiEls.resBar && kpiEls.resBar.style) setIfChanged(kpiEls.resBar.style, 'width', pctWidth(resonance.length));
+    setIfChanged(kpiEls.resCount, 'textContent', String(resonanceCount));
+    setIfChanged(kpiEls.resSub, 'textContent', `${pureResCount} 黄金 / ${negResCount} 贴水`);
+    setIfChanged(kpiEls.resPct, 'textContent', pctLabel(resonanceCount));
+    if (kpiEls.resBar && kpiEls.resBar.style) setIfChanged(kpiEls.resBar.style, 'width', pctWidth(resonanceCount));
     if (kpiEls.resSample) {
       setIfChanged(kpiEls.resSample, 'textContent', `代表: ${sampleRes}`);
       setIfChanged(kpiEls.resSample, 'title', sampleRes);
     }
 
-    setIfChanged(kpiEls.negCount, 'textContent', String(negFr.length));
-    setIfChanged(kpiEls.negPct, 'textContent', pctLabel(negFr.length));
-    if (kpiEls.negBar && kpiEls.negBar.style) setIfChanged(kpiEls.negBar.style, 'width', pctWidth(negFr.length));
+    setIfChanged(kpiEls.negCount, 'textContent', String(negFrCount));
+    setIfChanged(kpiEls.negPct, 'textContent', pctLabel(negFrCount));
+    if (kpiEls.negBar && kpiEls.negBar.style) setIfChanged(kpiEls.negBar.style, 'width', pctWidth(negFrCount));
     if (kpiEls.negSample) {
       setIfChanged(kpiEls.negSample, 'textContent', `贴水深: ${sampleNeg}`);
       setIfChanged(kpiEls.negSample, 'title', sampleNeg);
     }
 
-    setIfChanged(kpiEls.highTrCount, 'textContent', String(highTr.length));
+    setIfChanged(kpiEls.highTrCount, 'textContent', String(highTrCount));
     setIfChanged(kpiEls.highTrSub, 'textContent', `换手 ≥ ${highTurnoverThreshold}x`);
-    setIfChanged(kpiEls.highTrPct, 'textContent', pctLabel(highTr.length));
-    if (kpiEls.highTrBar && kpiEls.highTrBar.style) setIfChanged(kpiEls.highTrBar.style, 'width', pctWidth(highTr.length));
+    setIfChanged(kpiEls.highTrPct, 'textContent', pctLabel(highTrCount));
+    if (kpiEls.highTrBar && kpiEls.highTrBar.style) setIfChanged(kpiEls.highTrBar.style, 'width', pctWidth(highTrCount));
     if (kpiEls.highTrSample) {
       setIfChanged(kpiEls.highTrSample, 'textContent', `最高: ${sampleTr}`);
       setIfChanged(kpiEls.highTrSample, 'title', sampleTr);
     }
 
-    setIfChanged(kpiEls.emaBullCount, 'textContent', String(emaBull.length));
-    setIfChanged(kpiEls.emaBullPct, 'textContent', pctLabel(emaBull.length));
-    if (kpiEls.emaBullBar && kpiEls.emaBullBar.style) setIfChanged(kpiEls.emaBullBar.style, 'width', pctWidth(emaBull.length));
+    setIfChanged(kpiEls.emaBullCount, 'textContent', String(emaBullCount));
+    setIfChanged(kpiEls.emaBullPct, 'textContent', pctLabel(emaBullCount));
+    if (kpiEls.emaBullBar && kpiEls.emaBullBar.style) setIfChanged(kpiEls.emaBullBar.style, 'width', pctWidth(emaBullCount));
     if (kpiEls.emaBullSample) {
       setIfChanged(kpiEls.emaBullSample, 'textContent', `多头: ${sampleEma}`);
       setIfChanged(kpiEls.emaBullSample, 'title', sampleEma);
     }
 
     setIfChanged(kpiEls.allCount, 'textContent', String(total));
-    setIfChanged(kpiEls.allSub, 'textContent', `含 ${overflow.length} 溢出跟踪`);
+    setIfChanged(kpiEls.allSub, 'textContent', `含 ${overflowCount} 溢出跟踪`);
     if (kpiEls.allSample) {
       setIfChanged(kpiEls.allSample, 'textContent', '门槛: 市值 < $30M · 7d 溢出 ≤ $80M');
       setIfChanged(kpiEls.allSample, 'title', 'CMC Pro 流通市值低于 $30M，溢出后保持 7 天跟踪（≤ $80M）');
@@ -357,6 +391,7 @@
   function renderTableRows(tableBody, list, rowRefsBySym, highTurnoverThreshold) {
     if (!tableBody) return;
     rowRefsBySym.clear();
+    selectedSymByMap.delete(rowRefsBySym);
 
     const emptyRowHtml = `
       <tr id="empty-search-row" class="hidden">
@@ -413,18 +448,17 @@
       const frColor = getFundingClass(c.funding_rate_4h_pct);
       const cycleBadge = buildIntervalBadge(c.funding_interval_hours);
       const showSettleNote = (!validInterval || c.funding_interval_hours !== 4) && isFiniteNum(c.funding_rate_pct);
-      const rankBg = getRankStickyBg(c);
       const resBadge = getResBadgeProps(c);
 
       return `<tr class="${getRowClass(c)}" data-sym="${safeSym}" data-tv-sym="${safeTvSym}">
-        <td class="py-2.5 px-2 text-center text-[#7f91a8] font-mono tabular-nums text-[11px] sym-rank" style="position: sticky; inset-inline-start: 0; z-index: 5; width: 2.25rem; min-width: 2.25rem; max-width: 2.25rem; background-color: ${rankBg};">${idx + 1}</td>
+        <td class="py-2.5 px-2 text-center text-[#7f91a8] font-mono tabular-nums text-[11px] sym-rank sticky-rank-col">${idx + 1}</td>
         <th scope="row" class="py-2 px-3 font-normal sticky-col" style="inset-inline-start: 2.25rem; min-width: 112px; max-width: clamp(112px, 34vw, 190px);">
           <div class="flex items-center gap-1" style="min-width: 0;">
             <button type="button" class="btn-preview-kline row-symbol-btn" style="max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" title="预览 ${safeSym} K线图表">${formatTickerDisplayHtml(sym)}</button>
             <span class="${resBadge.className}"${resBadge.title ? ` title="${resBadge.title}"` : ''}>${resBadge.text}</span>
           </div>
         </th>
-        <td class="py-2 px-2.5 whitespace-nowrap font-sans">
+        <td class="py-2 px-2.5 whitespace-nowrap font-sans col-actions">
           <div class="flex items-center gap-1">
             <a href="${escapeHtml(tvUrl)}" target="_blank" rel="noopener noreferrer" class="row-micro-btn" title="在新标签页打开 ${safeSym} TradingView 15m 专属画线布局"><span>TV</span>${EXT_ARROW_SVG}</a>
             <a href="${escapeHtml(binanceUrl)}" target="_blank" rel="noopener noreferrer" class="row-micro-btn" title="在新标签页打开 ${safeSym} 币安永续合约盘口"><span>币安</span>${EXT_ARROW_SVG}</a>
@@ -435,9 +469,9 @@
           <div class="text-[#f1f5f9] font-mono tabular-nums font-semibold sym-price">${pStr}</div>
           <div class="sym-pos-box w-[76px] ml-auto mt-1 flex items-center justify-end gap-1.5 text-[10px]" title="${posTitle}">
             <div class="w-12 h-1 bg-[#1c2532] rounded-[1px] relative overflow-hidden">
-              <div class="sym-pos-bar h-full ${posBarCol} transition-all duration-300" style="width: ${posWidth}%"></div>
+              <div class="sym-pos-bar h-full ${posBarCol}" style="width: ${posWidth}%"></div>
             </div>
-            <span class="sym-pos-text font-mono tabular-nums text-[10px] text-[#9fb0c5] w-7 text-right">${posLabel}</span>
+            <span class="sym-pos-text font-mono tabular-nums text-[10px] text-[#7f91a8] w-7 text-right">${posLabel}</span>
           </div>
         </td>
         <td class="py-2.5 px-2.5 font-mono tabular-nums sym-chg whitespace-nowrap text-right ${chgClass}">${chgText}</td>
@@ -449,10 +483,10 @@
             <span class="${frColor}">${fr4hStr}</span>
             ${cycleBadge}
           </div>
-          <div class="text-[10px] text-[#7f91a8] font-mono tabular-nums sym-fr-settle mt-0.5${showSettleNote ? '' : ' hidden'}">${showSettleNote ? `(${frSettleStr})` : ''}</div>
+          <div class="text-[10px] text-[#7f91a8] font-mono tabular-nums sym-fr-settle mt-0.5${showSettleNote ? '' : ' hidden'}">${showSettleNote ? `单期 ${frSettleStr}` : ''}</div>
         </td>
-        <td class="py-2.5 px-3 font-sans whitespace-nowrap text-right">${buildEmaHtml(c)}</td>
-        <td class="py-2.5 px-3 font-sans whitespace-nowrap text-right sym-duration border-l border-[#1c2532]">${buildDurationHtml(c)}</td>
+        <td class="py-2.5 px-2.5 font-sans whitespace-nowrap text-right">${buildEmaHtml(c)}</td>
+        <td class="py-2.5 px-2.5 font-sans whitespace-nowrap text-right sym-duration border-l border-[#1c2532]">${buildDurationHtml(c)}</td>
       </tr>`;
     }).join('');
 
@@ -552,7 +586,7 @@
       if (refs.posBarEl && posPct !== null) {
         const nextWidth = posPct.toFixed(1) + '%';
         if (refs.posBarEl.style.width !== nextWidth) refs.posBarEl.style.width = nextWidth;
-        setIfChanged(refs.posBarEl, 'className', `sym-pos-bar h-full ${getPosBarColor(posPct)} transition-all duration-300`);
+        setIfChanged(refs.posBarEl, 'className', `sym-pos-bar h-full ${getPosBarColor(posPct)}`);
       }
       if (refs.posTextEl) {
         setIfChanged(refs.posTextEl, 'textContent', posPct !== null ? `${Math.round(posPct)}%` : '--');
@@ -593,7 +627,7 @@
       const validInterval = isValidFundingIntervalHours(c.funding_interval_hours);
       if (refs.frSettleEl) {
         if ((!validInterval || c.funding_interval_hours !== 4) && isFiniteNum(c.funding_rate_pct)) {
-          setIfChanged(refs.frSettleEl, 'textContent', `(${formatSignedPct(c.funding_rate_pct, 4)})`);
+          setIfChanged(refs.frSettleEl, 'textContent', `单期 ${formatSignedPct(c.funding_rate_pct, 4)}`);
           refs.frSettleEl.classList.remove('hidden');
         } else {
           setIfChanged(refs.frSettleEl, 'textContent', '');
@@ -614,12 +648,6 @@
 
     if (prevRes !== c.is_resonance || prevNegFr !== c.is_neg_funding) {
       if (refs.rowEl) setIfChanged(refs.rowEl, 'className', getRowClass(c));
-      if (refs.rankEl && refs.rankEl.style) {
-        const nextBg = getRankStickyBg(c);
-        if (refs.rankEl.style.backgroundColor !== nextBg) {
-          refs.rankEl.style.backgroundColor = nextBg;
-        }
-      }
       if (refs.resBadgeEl) {
         const badge = getResBadgeProps(c);
         setIfChanged(refs.resBadgeEl, 'className', badge.className);
@@ -739,27 +767,56 @@
     return true;
   }
 
+  function clearSelectedRowEl(rowEl) {
+    if (!rowEl || typeof rowEl.removeAttribute !== 'function') return;
+    if (typeof rowEl.hasAttribute !== 'function' || rowEl.hasAttribute('data-selected')) {
+      rowEl.removeAttribute('data-selected');
+      rowEl.removeAttribute('aria-selected');
+    }
+  }
+
   function syncRowSelection(rowRefsBySym, sym, opts) {
     const scroll = Boolean(opts && opts.scroll);
-    rowRefsBySym.forEach((refs, rowSym) => {
-      const rowEl = refs && refs.rowEl;
-      if (!rowEl) return;
-      const isSelected = Boolean(sym && rowSym === sym && rowEl.style.display !== 'none');
-      if (isSelected) {
-        if (typeof rowEl.setAttribute === 'function') {
-          rowEl.setAttribute('data-selected', 'true');
-          rowEl.setAttribute('aria-selected', 'true');
+    const hasTracked = selectedSymByMap.has(rowRefsBySym);
+    const prevSym = hasTracked ? selectedSymByMap.get(rowRefsBySym) : null;
+
+    let nextSelectedSym = null;
+    if (sym) {
+      const targetRefs = rowRefsBySym.get(sym);
+      const targetRow = targetRefs && targetRefs.rowEl;
+      if (targetRow && (!targetRow.style || targetRow.style.display !== 'none')) {
+        nextSelectedSym = sym;
+      }
+    }
+
+    if (hasTracked) {
+      if (prevSym && prevSym !== nextSelectedSym) {
+        const prevRefs = rowRefsBySym.get(prevSym);
+        if (prevRefs && prevRefs.rowEl) clearSelectedRowEl(prevRefs.rowEl);
+      }
+    } else {
+      rowRefsBySym.forEach((refs, rowSym) => {
+        if (rowSym !== nextSelectedSym && refs && refs.rowEl) {
+          clearSelectedRowEl(refs.rowEl);
         }
-        if (scroll && typeof rowEl.scrollIntoView === 'function') {
-          rowEl.scrollIntoView({ block: 'nearest' });
+      });
+    }
+
+    if (nextSelectedSym) {
+      const nextRefs = rowRefsBySym.get(nextSelectedSym);
+      const nextRow = nextRefs && nextRefs.rowEl;
+      if (nextRow) {
+        if (typeof nextRow.setAttribute === 'function') {
+          nextRow.setAttribute('data-selected', 'true');
+          nextRow.setAttribute('aria-selected', 'true');
         }
-      } else if (typeof rowEl.removeAttribute === 'function') {
-        if (typeof rowEl.hasAttribute !== 'function' || rowEl.hasAttribute('data-selected')) {
-          rowEl.removeAttribute('data-selected');
-          rowEl.removeAttribute('aria-selected');
+        if (scroll && typeof nextRow.scrollIntoView === 'function') {
+          nextRow.scrollIntoView({ block: 'nearest' });
         }
       }
-    });
+    }
+
+    selectedSymByMap.set(rowRefsBySym, nextSelectedSym);
   }
 
   function applyLiveTickerToCandidate(c, t, pr, prevPriceBySym, highTurnoverThreshold) {
@@ -855,6 +912,7 @@
     applySortOrder,
     matchesCandidateFilter,
     syncRowSelection,
+    applyLiveTickerToCandidate,
     syncEmptySearchState,
     collectNewlyEnteredResonance,
   });

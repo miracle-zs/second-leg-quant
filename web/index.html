@@ -260,9 +260,9 @@
           <table id="candidates-table" class="w-full text-left text-xs font-sans relative min-w-[920px]">
             <thead class="sticky-header text-[11px] text-[#9fb0c5] font-sans font-medium">
               <tr>
-                <th scope="col" aria-label="序号" class="py-2 px-2 w-9 text-center" style="position: sticky; inset-inline-start: 0; z-index: 21; width: 2.25rem; min-width: 2.25rem; max-width: 2.25rem; background-color: #0d1219;">#</th>
+                <th scope="col" aria-label="序号" class="py-2 px-2 w-9 text-center sticky-rank-col">#</th>
                 <th scope="col" class="py-2 px-3 sticky-col" style="inset-inline-start: 2.25rem; min-width: 112px; max-width: clamp(112px, 34vw, 190px);">合约标的</th>
-                <th scope="col" class="py-2 px-2.5 whitespace-nowrap">快捷操作</th>
+                <th scope="col" class="py-2 px-2.5 whitespace-nowrap col-actions">快捷操作</th>
                 <th scope="col" class="sortable num-col min-w-[116px] text-right" data-sort="price" data-type="number">
                   <button type="button" class="sort-btn" commandfor="candidates-table" command="--sort">
                     <span>最新价 / 24h分位</span>
@@ -299,7 +299,7 @@
                     <span class="sort-icon" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none"><path class="arrow-up" d="M3.5 4.5L6 2L8.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path class="arrow-down" d="M3.5 7.5L6 10L8.5 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
                   </button>
                 </th>
-                <th scope="col" class="sortable num-col min-w-[88px] text-right" data-sort="ema" data-type="number">
+                <th scope="col" class="sortable num-col col-ema text-right" data-sort="ema" data-type="number">
                   <button type="button" class="sort-btn" commandfor="candidates-table" command="--sort">
                     <span>1h EMA 趋势</span>
                     <span class="sort-icon" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none"><path class="arrow-up" d="M3.5 4.5L6 2L8.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path class="arrow-down" d="M3.5 7.5L6 10L8.5 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
@@ -321,9 +321,17 @@
           </table>
         </div>
 
-        <footer class="flex flex-col sm:flex-row items-center justify-between text-[11px] text-[#7f91a8] px-3.5 py-2 bg-[#0e131b] border-t border-[#222b38] gap-1.5">
-          <span><kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">↑</kbd>/<kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">↓</kbd> 选行 · <kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">Enter</kbd> 看图 · <kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">c</kbd> 复制 · <kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">/</kbd> 搜索 · <kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">1</kbd>-<kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">5</kbd> 切区 · <kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">←</kbd>/<kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">→</kbd> 切币 · <kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">Esc</kbd> 重置/关闭</span>
-          <span class="font-sans">CMC Pro 流通市值 <span class="font-mono tabular-nums">&lt; $30M</span> · 币安 USDⓈ-M 永续合约</span>
+        <footer id="candidates-table-footer" class="flex flex-col sm:flex-row items-center justify-between text-[11px] text-[#7f91a8] px-3.5 py-2 bg-[#0e131b] border-t border-[#222b38] gap-1.5">
+          <div class="candidates-footer-keys">
+            <span class="candidates-footer-key-item"><kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">↑</kbd>/<kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">↓</kbd><span>选行</span></span>
+            <span class="candidates-footer-key-item"><kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">Enter</kbd><span>看图</span></span>
+            <span class="candidates-footer-key-item"><kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">c</kbd><span>复制</span></span>
+            <span class="candidates-footer-key-item"><kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">/</kbd><span>搜索</span></span>
+            <span class="candidates-footer-key-item"><kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">1</kbd>-<kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">5</kbd><span>切区</span></span>
+            <span class="candidates-footer-key-item"><kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">←</kbd>/<kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">→</kbd><span>切币</span></span>
+            <span class="candidates-footer-key-item"><kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">Esc</kbd><span>重置/关闭</span></span>
+          </div>
+          <span class="font-sans shrink-0">CMC Pro 流通市值 <span class="font-mono tabular-nums">&lt; $30M</span> · 币安 USDⓈ-M 永续合约</span>
         </footer>
       </section>
     </main>

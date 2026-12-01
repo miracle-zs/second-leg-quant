@@ -747,6 +747,224 @@ class TestFrontendRefactorAndPerf(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, msg=f"stdout={res.stdout}\nstderr={res.stderr}")
 
+    def test_direction_d_signal_noise_alignment_and_perf_contracts(self):
+        styles_css = (ROOT_DIR / "web/styles.css").read_text(encoding="utf-8")
+        index_html = (ROOT_DIR / "web/index.html").read_text(encoding="utf-8")
+        cand_render_js = (ROOT_DIR / "web/candidates-render.js").read_text(encoding="utf-8")
+        cand_js = (ROOT_DIR / "web/candidates.js").read_text(encoding="utf-8")
+
+        # 1. Static CSS/HTML contracts: no undefined --bg-plate-selected, sticky rank sync, quiet micro-actions, copied state, containment
+        self.assertNotIn("--bg-plate-selected", styles_css)
+        self.assertIn("tr[data-selected=\"true\"]", styles_css)
+        self.assertIn("background-color: var(--bg-plate-active);", styles_css)
+        self.assertIn(".sticky-rank-col", styles_css)
+        self.assertIn(".row-micro-btn.is-copied", styles_css)
+        self.assertIn("#candidates-table-scroll", styles_css)
+        self.assertIn("contain: layout style;", styles_css)
+        self.assertIn("tr.resonance-neg-row[data-selected=\"true\"] > td:first-child", styles_css)
+        self.assertIn("tr.resonance-gold-row[data-selected=\"true\"] > td:first-child", styles_css)
+
+        self.assertIn('id="candidates-table-footer"', index_html)
+        self.assertIn("col-actions", index_html)
+        self.assertIn("col-ema", index_html)
+        self.assertNotIn("transition-all", cand_render_js)
+        self.assertIn("applyLiveTickerToCandidate", cand_js)
+
+        # 2. Runtime Node VM checks: O(1) row selection, single-pass KPI top-2/3, non-4h settle prefix, dynamic footer height, single-pass reset sort
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "node is required to test Direction D contracts")
+
+        script = textwrap.dedent(
+            """
+            const assert = require('assert');
+            const fs = require('fs');
+            const path = require('path');
+            const vm = require('vm');
+
+            const root = process.cwd();
+            const commonCode = fs.readFileSync(path.join(root, 'web/common.js'), 'utf8');
+            const candRenderCode = fs.readFileSync(path.join(root, 'web/candidates-render.js'), 'utf8');
+            const candCode = fs.readFileSync(path.join(root, 'web/candidates.js'), 'utf8');
+
+            // 2a. Single-pass updateKpiCards equivalence & O(1) syncRowSelection & 单期 settle note
+            {
+              const win = { document: { querySelector: () => null, querySelectorAll: () => [] }, console: { error() {}, warn() {} } };
+              win.window = win;
+              vm.runInNewContext(commonCode, win);
+              win.SecondLegCommon.setTvLayoutId('ig0LuDL8');
+              vm.runInNewContext(candRenderCode, win);
+              const R = win.SecondLegCandidatesRender;
+
+              const makeKpi = () => ({ textContent: '', title: '', style: { width: '' } });
+              const kpiEls = {
+                resCount: makeKpi(), resSub: makeKpi(), resPct: makeKpi(), resBar: makeKpi(), resSample: makeKpi(),
+                negCount: makeKpi(), negPct: makeKpi(), negBar: makeKpi(), negSample: makeKpi(),
+                highTrCount: makeKpi(), highTrSub: makeKpi(), highTrPct: makeKpi(), highTrBar: makeKpi(), highTrSample: makeKpi(),
+                emaBullCount: makeKpi(), emaBullPct: makeKpi(), emaBullBar: makeKpi(), emaBullSample: makeKpi(),
+                allCount: makeKpi(), allSub: makeKpi(), allSample: makeKpi(), allBar: makeKpi(),
+              };
+              const list = [
+                { symbol: 'AAAUSDT', is_resonance: true, is_neg_funding: false, is_high_turnover: true, is_ema_bull: true, is_overflow_7d: false, turnover_ratio: 3.2, funding_rate_4h_pct: 0.01, ema_spread_pct: 2.5 },
+                { symbol: 'BBBUSDT', is_resonance: true, is_neg_funding: true, is_high_turnover: true, is_ema_bull: true, is_overflow_7d: true, turnover_ratio: 5.5, funding_rate_4h_pct: -0.20, ema_spread_pct: 4.1 },
+                { symbol: 'CCCUSDT', is_resonance: false, is_neg_funding: true, is_high_turnover: true, is_ema_bull: false, is_overflow_7d: false, turnover_ratio: 5.5, funding_rate_4h_pct: -0.50, ema_spread_pct: -1.0 },
+                { symbol: 'DDDUSDT', is_resonance: true, is_neg_funding: false, is_high_turnover: true, is_ema_bull: true, is_overflow_7d: false, turnover_ratio: 2.1, funding_rate_4h_pct: 0.02, ema_spread_pct: 4.1 },
+                { symbol: 'EEEUSDT', is_resonance: true, is_neg_funding: false, is_high_turnover: true, is_ema_bull: true, is_overflow_7d: false, turnover_ratio: 1.9, funding_rate_4h_pct: 0.01, ema_spread_pct: 1.2 },
+              ];
+              R.updateKpiCards(kpiEls, list, 1.5);
+              assert.strictEqual(kpiEls.resCount.textContent, '4');
+              assert.strictEqual(kpiEls.resSub.textContent, '3 黄金 / 1 贴水');
+              assert.strictEqual(kpiEls.resSample.textContent, '代表: AAA · BBB · DDD');
+              assert.strictEqual(kpiEls.negSample.textContent, '贴水深: CCC(-0.50%)、BBB(-0.20%)');
+              assert.strictEqual(kpiEls.highTrSample.textContent, '最高: BBB(5.5x)、CCC(5.5x)');
+              assert.strictEqual(kpiEls.emaBullSample.textContent, '多头: BBB(+4.1%)、DDD(+4.1%)');
+              assert.strictEqual(kpiEls.allSub.textContent, '含 1 溢出跟踪');
+
+              // O(1) syncRowSelection: after first call, stepping between rows only touches prev & next rows
+              let attrOps = 0;
+              const refsMap = new Map();
+              for (let i = 0; i < 60; i += 1) {
+                const sym = `SYM${i}USDT`;
+                const attrs = new Map();
+                refsMap.set(sym, {
+                  rowEl: {
+                    style: { display: '' },
+                    setAttribute(k, v) { attrOps += 1; attrs.set(k, v); },
+                    removeAttribute(k) { attrOps += 1; attrs.delete(k); },
+                    hasAttribute(k) { attrOps += 1; return attrs.has(k); },
+                  },
+                });
+              }
+              R.syncRowSelection(refsMap, 'SYM0USDT', {});
+              attrOps = 0;
+              R.syncRowSelection(refsMap, 'SYM1USDT', {});
+              assert.ok(attrOps <= 6, `Expected O(1) attr ops (<=6) when stepping rows, got ${attrOps}`);
+
+              // Non-4h settle note includes 单期 prefix in both initial render & syncRowDom
+              const tbody = { innerHTML: '', children: [], querySelectorAll: () => [] };
+              const cand1h = {
+                symbol: 'ONEHUSDT', price: 1.2, high_24h: 1.5, low_24h: 1.0, price_chg_24h: 3.0,
+                market_cap_usd: 10e6, volume_24h_usd: 20e6, turnover_ratio: 2.0,
+                funding_interval_hours: 1, funding_rate_pct: -0.05, funding_rate_4h_pct: -0.20,
+                ema5: 1.22, ema10: 1.20, ema_spread_pct: 1.67, is_ema_bull: true, is_high_turnover: true, is_neg_funding: true, is_resonance: true,
+              };
+              R.renderTableRows(tbody, [cand1h], new Map(), 1.5);
+              assert.ok(tbody.innerHTML.includes('单期 -0.0500%'), 'Expected 单期 prefix in initial render');
+              assert.ok(tbody.innerHTML.includes('sticky-rank-col'), 'Expected sticky-rank-col class instead of inline bg');
+
+              const frSettleEl = { textContent: '', classList: { add() {}, remove() {} } };
+              const fr4hEl = { textContent: '', className: '', title: '' };
+              R.syncRowDom(cand1h, { frSettleEl, fr4hEl, lastValues: null }, {});
+              assert.strictEqual(frSettleEl.textContent, '单期 -0.0500%');
+            }
+
+            // 2b. Dynamic footer-aware updateTableScrollMaxHeight & single-pass resetFiltersToDefault
+            (async () => {
+              const els = {};
+              const makeEl = (id, extra = {}) => {
+                const cls = new Set();
+                const attrs = {};
+                return {
+                  id,
+                  textContent: '',
+                  innerHTML: '',
+                  title: '',
+                  value: '',
+                  style: {},
+                  dataset: {},
+                  children: [],
+                  classList: {
+                    add(...c) { c.forEach((x) => cls.add(x)); },
+                    remove(...c) { c.forEach((x) => cls.delete(x)); },
+                    toggle(c, f) { if (f === undefined) { if (cls.has(c)) cls.delete(c); else cls.add(c); } else if (f) cls.add(c); else cls.delete(c); },
+                    contains: (c) => cls.has(c),
+                  },
+                  setAttribute(k, v) { attrs[k] = String(v); },
+                  getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+                  removeAttribute(k) { delete attrs[k]; },
+                  addEventListener() {},
+                  querySelector: () => null,
+                  querySelectorAll: () => [],
+                  ...extra,
+                };
+              };
+              const getEl = (id) => (els[id] ||= makeEl(id));
+              const tableScroll = getEl('candidates-table-scroll');
+              tableScroll.getBoundingClientRect = () => ({ top: 200 });
+              const tableFooter = getEl('candidates-table-footer');
+              tableFooter.offsetHeight = 56; // wrapped 2-line footer
+
+              let sortOrderCalls = 0;
+              const win = {
+                innerWidth: 1280,
+                innerHeight: 800,
+                document: {
+                  hidden: true,
+                  readyState: 'complete',
+                  body: makeEl('body'),
+                  getElementById: getEl,
+                  querySelector: () => null,
+                  querySelectorAll: () => [],
+                  addEventListener() {},
+                  createDocumentFragment: () => ({ appendChild() {} }),
+                },
+                sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+                fetch: async (url) => {
+                  if (url === 'api/config') {
+                    return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ tradingview_layout_id: 'ig0LuDL8' }) };
+                  }
+                  return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ updated_at: '2026-12-01 00:00:00', candidates: [] }) };
+                },
+                AbortController,
+                DOMException,
+                setTimeout,
+                clearTimeout,
+                setInterval: () => 1,
+                clearInterval() {},
+                addEventListener() {},
+                matchMedia: () => ({ matches: false, addEventListener() {} }),
+                console: { warn() {}, error() {} },
+              };
+              win.window = win;
+              vm.runInNewContext(commonCode, win);
+              vm.runInNewContext(candRenderCode, win);
+              const origApplySort = win.SecondLegCandidatesRender.applySortOrder;
+              win.SecondLegCandidatesRender = Object.freeze({
+                ...win.SecondLegCandidatesRender,
+                applySortOrder(args) {
+                  sortOrderCalls += 1;
+                  return origApplySort(args);
+                },
+              });
+              const instrumentedCand = candCode.replace(
+                /\\}\\)\\(\\);\\s*$/,
+                'window.__candDirD = { updateTableScrollMaxHeight, resetFiltersToDefault };})();'
+              );
+              vm.runInNewContext(instrumentedCand, win);
+              await new Promise((r) => setTimeout(r, 20));
+
+              win.__candDirD.updateTableScrollMaxHeight();
+              // 800 - 200 - (56 + 16) = 528px
+              assert.strictEqual(tableScroll.style.maxHeight, '528px');
+
+              sortOrderCalls = 0;
+              win.__candDirD.resetFiltersToDefault();
+              assert.strictEqual(sortOrderCalls, 1, `resetFiltersToDefault should sort at most once, got ${sortOrderCalls}`);
+            })().catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+            """
+        )
+
+        res = subprocess.run(
+            [node_bin, "-e", script],
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, msg=f"stdout={res.stdout}\nstderr={res.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,7 +24,6 @@
   const {
     DEFAULT_HIGH_TURNOVER_THRESHOLD,
     isValidFundingIntervalHours,
-    getEffectiveSupply,
     classifyCandidate,
     getSortMetric,
     updateKpiCards: renderKpiCards,
@@ -33,6 +32,7 @@
     applySortOrder: renderSortOrder,
     matchesCandidateFilter,
     syncRowSelection: renderRowSelection,
+    applyLiveTickerToCandidate,
     syncEmptySearchState,
     collectNewlyEnteredResonance,
   } = Render;
@@ -162,6 +162,7 @@
 
   const syncBtn = document.getElementById('btn-manual-sync');
   const syncStatusBadge = document.getElementById('sync-status-badge');
+  const settleCountdownEl = document.getElementById('settle-countdown');
   const poolUpdatedEl = document.getElementById('pool-updated-time');
   const tickerSyncedEl = document.getElementById('ticker-synced-time');
   const countBadge = document.getElementById('pool-count-badge');
@@ -171,6 +172,7 @@
   const resetBtn = document.getElementById('btn-reset-filter');
   const kpiCards = document.querySelectorAll('.kpi-card');
   const tableScrollEl = document.getElementById('candidates-table-scroll');
+  const tableFooterEl = document.getElementById('candidates-table-footer');
   const candidatesTable = document.getElementById('candidates-table');
   const tableBody = document.getElementById('candidate-table-body');
   const sortStatusEl = document.getElementById('candidates-sort-status');
@@ -258,7 +260,7 @@
     return candidatesState.filter(matchesCurrentFilter);
   }
 
-  function applyFilter() {
+  function applyFilter({ forceSort = false } = {}) {
     let visibleCount = 0;
     let anyShownFromHidden = false;
     for (let i = 0; i < candidatesState.length; i += 1) {
@@ -286,7 +288,7 @@
       }
     }
 
-    if (anyShownFromHidden && (sortColumn || hiddenOrderDirty)) {
+    if (forceSort || (anyShownFromHidden && (sortColumn || hiddenOrderDirty))) {
       applySortOrder();
     }
 
@@ -307,7 +309,7 @@
     return visibleCount;
   }
 
-  function switchZone(zone) {
+  function switchZone(zone, opts) {
     kpiCards.forEach((card) => {
       const isSelected = card.getAttribute('data-zone') === zone;
       card.classList.toggle('active', isSelected);
@@ -315,7 +317,7 @@
     });
     currentZone = zone;
     saveUiState();
-    applyFilter();
+    applyFilter(opts);
   }
 
   function getVisibleTvSymbols() {
@@ -327,7 +329,7 @@
   }
 
   function updateSettleCountdown() {
-    const timerEl = document.getElementById('settle-countdown');
+    const timerEl = settleCountdownEl || document.getElementById('settle-countdown');
     if (!timerEl) return;
     const now = new Date();
     const nextHour = new Date(now);
@@ -434,56 +436,7 @@
         const prevRes = c.is_resonance;
         const prevHighTr = c.is_high_turnover;
         const prevNegFr = c.is_neg_funding;
-        let oldPrice;
-
-        if (t) {
-          const pVal = parseFloat(t.lastPrice);
-          const chgVal = parseFloat(t.priceChangePercent);
-          const highVal = parseFloat(t.highPrice);
-          const lowVal = parseFloat(t.lowPrice);
-          const volVal = parseFloat(t.quoteVolume);
-          if (!isFiniteNum(pVal) || pVal <= 0 || !isFiniteNum(chgVal) || !isFiniteNum(highVal) || highVal <= 0 || !isFiniteNum(lowVal) || lowVal <= 0 || !isFiniteNum(volVal) || volVal < 0) {
-            console.warn(`Malformed Binance ticker24hr fields for ${sym}:`, t);
-          }
-
-          if (isFiniteNum(pVal) && pVal > 0) {
-            oldPrice = prevPriceBySym.get(sym);
-            prevPriceBySym.set(sym, pVal);
-            c.price = pVal;
-          }
-
-          if (isFiniteNum(highVal) && highVal > 0) c.high_24h = highVal;
-          if (isFiniteNum(lowVal) && lowVal > 0) c.low_24h = lowVal;
-          if (isFiniteNum(chgVal)) c.price_chg_24h = chgVal;
-          if (isFiniteNum(volVal) && volVal >= 0) c.volume_24h_usd = volVal;
-
-          const cs = getEffectiveSupply(c);
-          if (cs > 0 && isFiniteNum(c.price) && c.price > 0) {
-            const currentMcap = c.price * cs;
-            c.market_cap_usd = currentMcap;
-            if (isFiniteNum(c.volume_24h_usd) && c.volume_24h_usd >= 0 && currentMcap > 0) {
-              const trVal = c.volume_24h_usd / currentMcap;
-              c.turnover_ratio = trVal;
-            }
-          }
-        }
-
-        if (pr) {
-          const settleVal = parseFloat(pr.lastFundingRate) * 100;
-          const interval = c.funding_interval_hours;
-          if (!isFiniteNum(settleVal)) {
-            console.warn(`Malformed Binance premiumIndex lastFundingRate for ${sym}:`, pr);
-          } else {
-            c.funding_rate_pct = settleVal;
-            if (isValidFundingIntervalHours(interval)) {
-              c.funding_rate_4h_pct = settleVal * (4.0 / Number(interval));
-            } else {
-              c.funding_rate_4h_pct = null;
-            }
-          }
-        }
-
-        classifyCandidate(c, highTurnoverThreshold);
+        const oldPrice = applyLiveTickerToCandidate(c, t, pr, prevPriceBySym, highTurnoverThreshold);
         if (sortColumn && !sortMetricChanged) {
           const nextSortVal = getSortMetric(c, sortColumn);
           const prevOk = Number.isFinite(prevSortVal);
@@ -526,8 +479,12 @@
       updateSyncStatusBadge('ok', '币安 60s 轮询');
 
       updateKpiCards(candidatesState);
-      if (sortColumn && sortMetricChanged) applySortOrder();
-      if (anyClassChanged) applyFilter();
+      const needsSort = Boolean(sortColumn && sortMetricChanged);
+      if (anyClassChanged) {
+        applyFilter({ forceSort: needsSort });
+      } else if (needsSort) {
+        applySortOrder();
+      }
       const enteredResonance = notifyNewResonanceSymbols(candidatesState);
       if (manual && enteredResonance.length === 0) {
         showToast(`已同步最新行情 (${candidatesState.length} 标的)`);
@@ -779,8 +736,7 @@
     sortColumn = null;
     sortAsc = true;
     syncSortAria();
-    applySortOrder();
-    switchZone('resonance');
+    switchZone('resonance', { forceSort: true });
     if (sortStatusEl) {
       const visibleCount = getVisibleCandidates().length;
       sortStatusEl.textContent = `已重置为默认共振区筛选，当前显示 ${visibleCount} 个标的`;
@@ -927,10 +883,10 @@
           const prevTimer = copyResetTimers.get(copyBtn);
           if (prevTimer) clearTimeout(prevTimer);
           copyBtn.innerHTML = CHECK_SVG;
-          copyBtn.classList.add('text-[#38d99f]');
+          copyBtn.classList.add('is-copied');
           const timerId = setTimeout(() => {
             copyBtn.textContent = label;
-            copyBtn.classList.remove('text-[#38d99f]');
+            copyBtn.classList.remove('is-copied');
             copyResetTimers.delete(copyBtn);
           }, 1200);
           copyResetTimers.set(copyBtn, timerId);
@@ -960,7 +916,12 @@
       return;
     }
     const rect = tableScrollEl.getBoundingClientRect();
-    const available = Math.floor(vh - rect.top - 44);
+    const footerEl = tableFooterEl || (typeof document.getElementById === 'function' ? document.getElementById('candidates-table-footer') : null);
+    const footerHeight = footerEl && typeof footerEl.offsetHeight === 'number' && footerEl.offsetHeight > 0
+      ? footerEl.offsetHeight
+      : 40;
+    const bottomReserve = footerHeight + 16;
+    const available = Math.floor(vh - rect.top - bottomReserve);
     const nextMax = `${Math.max(320, available)}px`;
     if (tableScrollEl.style.maxHeight !== nextMax) {
       tableScrollEl.style.maxHeight = nextMax;
