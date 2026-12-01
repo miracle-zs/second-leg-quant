@@ -412,21 +412,91 @@
       const tvUrl = getTvUrl(sym);
       const tlDisplay = riskMonitored ? formatTrendlineDisplay(p) : '--';
       const unknownMonitored = p.risk_monitored === undefined && side !== 'SHORT';
-      const trailingHtml = riskMonitored
-        ? (p.trailing_stop_triggered ? '<span class="text-[#38d99f] font-semibold">已激活锁利</span>' : '<span class="text-[#9fb0c5]">待触发</span>')
-        : (unknownMonitored
+      const entryNum = isFiniteNumber(p.entry_price) && Number(p.entry_price) > 0 ? Number(p.entry_price) : null;
+      const markNum = isFiniteNumber(p.mark_price) && Number(p.mark_price) > 0 ? Number(p.mark_price) : null;
+      const highNum = isFiniteNumber(p.highest_price) && Number(p.highest_price) > 0 ? Number(p.highest_price) : null;
+      let spotGainPct = null;
+      if (isFiniteNumber(p.pnl_pct)) {
+        spotGainPct = Number(p.pnl_pct);
+      } else if (entryNum !== null && markNum !== null) {
+        const dir = side === 'SHORT' ? -1 : 1;
+        spotGainPct = ((markNum - entryNum) * dir / entryNum) * 100;
+      }
+      let peakGainPct = spotGainPct;
+      if (side === 'LONG' && entryNum !== null && highNum !== null) {
+        const highGain = ((highNum - entryNum) / entryNum) * 100;
+        peakGainPct = peakGainPct === null ? highGain : Math.max(peakGainPct, highGain);
+      }
+
+      let rowRiskClass = 'pos-row-monitored';
+      if (!riskMonitored) {
+        rowRiskClass = 'pos-row-unmonitored';
+      } else if (p.stop_loss_notified) {
+        rowRiskClass = 'pos-row-alert';
+      } else if (p.trailing_stop_triggered) {
+        rowRiskClass = 'pos-row-locked';
+      }
+
+      let trailingHtml;
+      if (riskMonitored) {
+        if (p.trailing_stop_triggered) {
+          const stopPriceStr = isFiniteNumber(p.trailing_stop_price) && Number(p.trailing_stop_price) > 0
+            ? formatDollarPrice(p.trailing_stop_price)
+            : '';
+          let bufferStr = '';
+          if (stopPriceStr && markNum !== null && Number(p.trailing_stop_price) > 0) {
+            const bufPct = ((markNum - Number(p.trailing_stop_price)) / Number(p.trailing_stop_price)) * 100;
+            bufferStr = ' (' + formatSignedPct(bufPct, 1) + ')';
+          }
+          trailingHtml =
+            '<div class="text-[#38d99f] font-semibold inline-flex items-center gap-1.5">' +
+              '<span class="w-1.5 h-1.5 rounded-full bg-[#22c58b]" aria-hidden="true"></span><span>已激活锁利</span>' +
+            '</div>' +
+            (stopPriceStr
+              ? '<div class="text-[10px] font-mono tabular-nums text-[#9fb0c5] mt-0.5">保本线 ' + escapeHtml(stopPriceStr) + '<span class="text-[#7f91a8]">' + escapeHtml(bufferStr) + '</span></div>'
+              : '') +
+            '<div class="pos-lock-track" aria-hidden="true"><span class="pos-lock-fill pos-lock-fill-locked" style="width: 100%"></span></div>';
+        } else {
+          const hasPeak = peakGainPct !== null;
+          const progressPct = hasPeak ? Math.max(0, Math.min(100, (peakGainPct / 6) * 100)) : 0;
+          const isWarm = hasPeak && peakGainPct >= 4;
+          const gainText = hasPeak ? (formatSignedPct(peakGainPct, 1) + ' / +6%') : '';
+          const barTitle = hasPeak
+            ? ('移动保本进度：峰值涨幅 ' + formatSignedPct(peakGainPct, 2) + '（触发线 +6.0%）')
+            : '等待行情更新以计算保本进度';
+          trailingHtml =
+            '<div class="flex items-center gap-1.5">' +
+              '<span class="text-[#9fb0c5]">待触发</span>' +
+              (gainText ? '<span class="font-mono tabular-nums text-[10px] ' + (isWarm ? 'text-[#f5c451] font-semibold' : 'text-[#7f91a8]') + '">' + escapeHtml(gainText) + '</span>' : '') +
+            '</div>' +
+            (hasPeak
+              ? '<div class="pos-lock-track" title="' + escapeHtml(barTitle) + '"><span class="pos-lock-fill' + (isWarm ? ' pos-lock-fill-warm' : '') + '" style="width: ' + progressPct.toFixed(1) + '%"></span></div>'
+              : '');
+        }
+      } else {
+        trailingHtml = unknownMonitored
           ? '<span class="text-[#f5c451]">风控状态缺失</span>'
-          : '<span class="text-[#7f91a8]">--</span>');
+          : '<span class="cell-placeholder">--</span>';
+      }
+
       const slHtml = riskMonitored
-        ? (p.stop_loss_notified ? '<span class="text-[#f8717e] font-semibold">已推送止损</span>' : '<span class="text-[#38d99f]">巡检监控中</span>')
+        ? (p.stop_loss_notified
+          ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-semibold bg-[#f25565]/15 text-[#f8717e] border border-[#f25565]/30 inline-flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-[#f25565]" aria-hidden="true"></span>已推送止损</span>'
+          : (tlDisplay === '--'
+            ? '<span class="text-[#f5c451] inline-flex items-center gap-1.5" title="多单已纳入巡检，但暂未匹配到 15m 对数下降趋势线"><span class="w-1.5 h-1.5 rounded-full bg-[#f0b429]" aria-hidden="true"></span>待匹配画线</span>'
+            : '<span class="text-[#38d99f] inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[#22c58b]" aria-hidden="true"></span>巡检监控中</span>'))
         : (side === 'SHORT'
           ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-medium bg-[#151c27] text-[#f5c451] border border-[#f0b429]/30">未受风控监控（空单）</span>'
           : (unknownMonitored
             ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-medium bg-[#f25565]/10 text-[#f8717e] border border-[#f25565]/30">风控状态未知</span>'
             : '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-medium bg-[#151c27] text-[#f5c451] border border-[#f0b429]/30">未纳入风控监控</span>'));
 
+      const entryDisp = formatDollarPrice(p.entry_price);
+      const markDisp = formatDollarPrice(p.mark_price);
+      const liqDisp = formatDollarPrice(p.liquidation_price);
+
       return (
-        '<tr class="hover:bg-[#17202e] transition-colors font-mono tabular-nums text-xs">' +
+        '<tr class="' + rowRiskClass + ' transition-colors font-mono tabular-nums text-xs">' +
           '<td class="px-3.5 py-2.5 font-sans font-bold text-[#f1f5f9] whitespace-nowrap">' +
             '<div class="flex items-center gap-1.5">' +
               '<a href="' + escapeHtml(tvUrl) + '" target="_blank" rel="noopener noreferrer" title="在新标签页打开 ' + safeSym + ' TradingView 图表" class="text-[#f1f5f9] hover:text-[#8ab8ff] hover:underline inline-flex items-center gap-1">' +
@@ -437,13 +507,13 @@
             '</div>' +
           '</td>' +
           '<td class="px-3.5 py-2.5 text-right text-[#f1f5f9] whitespace-nowrap"><div>' + escapeHtml(levStr) + ' · ' + escapeHtml(notionalStr) + '</div><div class="text-[10px] text-[#7f91a8]">' + escapeHtml(amtStr) + '</div></td>' +
-          '<td class="px-3.5 py-2.5 text-right text-[#9fb0c5] whitespace-nowrap">' + escapeHtml(formatDollarPrice(p.entry_price)) + '</td>' +
-          '<td class="px-3.5 py-2.5 text-right text-[#f1f5f9] font-semibold whitespace-nowrap">' + escapeHtml(formatDollarPrice(p.mark_price)) + '</td>' +
+          '<td class="px-3.5 py-2.5 text-right ' + (entryDisp === '--' ? 'cell-placeholder' : 'text-[#9fb0c5]') + ' whitespace-nowrap">' + escapeHtml(entryDisp) + '</td>' +
+          '<td class="px-3.5 py-2.5 text-right ' + (markDisp === '--' ? 'cell-placeholder' : 'text-[#f1f5f9] font-semibold') + ' whitespace-nowrap">' + escapeHtml(markDisp) + '</td>' +
           '<td class="px-3.5 py-2.5 text-right font-bold whitespace-nowrap ' + pnlCls + '"><div>' + escapeHtml(pnlStr) + '</div><div class="text-[10px] font-medium">' + escapeHtml(roeStr) + '</div></td>' +
-          '<td class="px-3.5 py-2.5 text-right text-[#f8717e] whitespace-nowrap">' + escapeHtml(formatDollarPrice(p.liquidation_price)) + '</td>' +
+          '<td class="px-3.5 py-2.5 text-right ' + (liqDisp === '--' ? 'cell-placeholder' : 'text-[#f8717e]') + ' whitespace-nowrap">' + escapeHtml(liqDisp) + '</td>' +
           '<td class="px-3.5 py-2.5 font-sans text-xs whitespace-nowrap">' + trailingHtml + '</td>' +
           '<td class="px-3.5 py-2.5 font-sans text-xs whitespace-nowrap">' + slHtml + '</td>' +
-          '<td class="px-3.5 py-2.5 ' + (tlDisplay !== '--' ? 'text-[#9fb0c5]' : 'text-[#7f91a8]') + ' whitespace-nowrap">' + escapeHtml(tlDisplay) + '</td>' +
+          '<td class="px-3.5 py-2.5 ' + (tlDisplay !== '--' ? 'text-[#9fb0c5]' : 'cell-placeholder') + ' whitespace-nowrap">' + escapeHtml(tlDisplay) + '</td>' +
         '</tr>'
       );
     }).join('');
@@ -545,7 +615,7 @@
 
   function renderCloseReasonBadge(reason) {
     if (reason === null || reason === undefined || String(reason).trim() === '') {
-      return '<span class="text-[#7f91a8]">--</span>';
+      return '<span class="cell-placeholder">--</span>';
     }
     const text = String(reason);
     const safeReason = escapeHtml(text);
@@ -612,30 +682,56 @@
 
     const summaryEl = typeof getEl === 'function' ? getEl('history-filtered-summary') : global.document.getElementById('history-filtered-summary');
     if (summaryEl) {
-      if (rows.length > 0 && rows.length < fullHistory.length) {
+      const searchInput = typeof getEl === 'function' ? getEl('history-search-input') : global.document.getElementById('history-search-input');
+      const sideSelect = typeof getEl === 'function' ? getEl('history-side-filter') : global.document.getElementById('history-side-filter');
+      const outcomeSelect = typeof getEl === 'function' ? getEl('history-outcome-filter') : global.document.getElementById('history-outcome-filter');
+      const hasActiveFilter = Boolean(
+        (searchInput && String(searchInput.value || '').trim()) ||
+        (sideSelect && sideSelect.value) ||
+        (outcomeSelect && outcomeSelect.value)
+      );
+      if (rows.length > 0 && (hasActiveFilter || rows.length < fullHistory.length)) {
         let sumNet = 0;
         let netCount = 0;
         let winCount = 0;
+        let lossCount = 0;
         for (let i = 0; i < rows.length; i += 1) {
           const item = rows[i];
           if (isFiniteNumber(item.net_pnl)) {
             sumNet += Number(item.net_pnl);
             netCount += 1;
           }
-          if (String(item.outcome || '').toUpperCase() === 'WIN') {
-            winCount += 1;
-          }
+          const out = String(item.outcome || '').toUpperCase();
+          if (out === 'WIN') winCount += 1;
+          else if (out === 'LOSS') lossCount += 1;
         }
         const winRateStr = ((winCount / rows.length) * 100).toFixed(1) + '%';
+        const netStr = formatMoney(sumNet, { signed: true });
+        const netToneCls = netCount === 0
+          ? 'text-[#9fb0c5]'
+          : (sumNet > 0 ? 'text-[#38d99f] font-semibold' : (sumNet < 0 ? 'text-[#f8717e] font-semibold' : 'text-[#f1f5f9] font-semibold'));
+        const wlText = winCount + 'W/' + lossCount + 'L';
         const summaryText = netCount > 0
-          ? ('筛选净盈亏 ' + formatMoney(sumNet, { signed: true }) + ' · 胜率 ' + winRateStr)
-          : ('筛选胜率 ' + winRateStr);
+          ? ('筛选 ' + rows.length + ' 笔 · 净盈亏 ' + netStr + ' · 胜率 ' + winRateStr + ' (' + wlText + ')')
+          : ('筛选 ' + rows.length + ' 笔 · 胜率 ' + winRateStr + ' (' + wlText + ')');
+        const summaryHtml =
+          '<span class="font-sans text-[#7f91a8]">筛选 <span class="font-mono text-[#f1f5f9] font-semibold">' + rows.length + '</span> 笔</span>' +
+          (netCount > 0
+            ? '<span class="filter-summary-sep" aria-hidden="true">|</span><span class="font-sans text-[#7f91a8]">净盈亏 <span class="font-mono ' + netToneCls + '">' + escapeHtml(netStr) + '</span></span>'
+            : '') +
+          '<span class="filter-summary-sep" aria-hidden="true">|</span>' +
+          '<span class="font-sans text-[#7f91a8]">胜率 <span class="font-mono text-[#f1f5f9] font-semibold">' + escapeHtml(winRateStr) + '</span> <span class="font-mono text-[#7f91a8]">(' + wlText + ')</span></span>';
         summaryEl.hidden = false;
         setIfChanged(summaryEl, 'textContent', summaryText);
-        setSignedColorClass(summaryEl, netCount > 0 ? sumNet : null, { zeroClass: 'text-[#9fb0c5]' });
+        if (Object.prototype.hasOwnProperty.call(summaryEl, 'innerHTML') || 'innerHTML' in summaryEl) {
+          setIfChanged(summaryEl, 'innerHTML', summaryHtml);
+        }
       } else {
         summaryEl.hidden = true;
         setIfChanged(summaryEl, 'textContent', '');
+        if (Object.prototype.hasOwnProperty.call(summaryEl, 'innerHTML') || 'innerHTML' in summaryEl) {
+          setIfChanged(summaryEl, 'innerHTML', '');
+        }
       }
     }
 
@@ -664,14 +760,16 @@
       const sym = h.symbol.trim();
       const safeSym = escapeHtml(sym);
       const side = h.side.trim().toUpperCase();
-      const sideCls = side === 'SHORT'
-        ? 'text-[#f8717e]'
-        : (side === 'LONG' ? 'text-[#38d99f]' : 'text-[#9fb0c5]');
+      const sideBadgeHtml = side === 'SHORT'
+        ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono font-semibold bg-[#f25565]/15 text-[#f8717e] border border-[#f25565]/30">SHORT</span>'
+        : (side === 'LONG'
+          ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono font-semibold bg-[#22c58b]/[0.12] text-[#38d99f] border border-[#22c58b]/30">LONG</span>'
+          : '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono font-semibold bg-[#151c27] text-[#9fb0c5] border border-[#283446]">' + escapeHtml(side) + '</span>');
 
       const pnlVal = isFiniteNumber(h.net_pnl) ? Number(h.net_pnl) : null;
-      const pnlCls = pnlVal === null ? 'text-[#7f91a8] font-normal' : (pnlVal > 0 ? 'text-[#38d99f] font-bold' : (pnlVal < 0 ? 'text-[#f8717e] font-bold' : 'text-[#f1f5f9] font-medium'));
+      const pnlCls = pnlVal === null ? 'cell-placeholder' : (pnlVal > 0 ? 'text-[#38d99f] font-bold' : (pnlVal < 0 ? 'text-[#f8717e] font-bold' : 'text-[#f1f5f9] font-medium'));
       const pctVal = isFiniteNumber(h.pnl_pct) ? Number(h.pnl_pct) : null;
-      const pctCls = pctVal === null ? 'text-[#7f91a8] font-normal' : (pctVal > 0 ? 'text-[#38d99f] font-bold' : (pctVal < 0 ? 'text-[#f8717e] font-bold' : 'text-[#f1f5f9] font-medium'));
+      const pctCls = pctVal === null ? 'cell-placeholder' : (pctVal > 0 ? 'text-[#38d99f] font-semibold' : (pctVal < 0 ? 'text-[#f8717e] font-semibold' : 'text-[#f1f5f9] font-medium'));
       const pctText = formatSignedPct(h.pnl_pct);
       const cTime = escapeHtml(h.closed_at || '--');
       const hasEntryTime = typeof h.entry_time === 'string' && h.entry_time.trim() !== '' && h.entry_time.trim() !== '--';
@@ -686,33 +784,33 @@
       const amtStr = formatAmountWithUnit(h.amount, sym, true);
       const notionalStr = isFiniteNumber(h.entry_notional) && Number(h.entry_notional) > 0 ? formatMoney(h.entry_notional) : '--';
       const notionalCellHtml = (notionalStr === '--' && amtStr === '--')
-        ? '<span class="text-[#7f91a8]">--</span>'
+        ? '<span class="cell-placeholder">--</span>'
         : '<div>' + escapeHtml(notionalStr) + '</div><div class="text-[10px] text-[#7f91a8]">' + escapeHtml(amtStr) + '</div>';
       const tlDisplay = formatTrendlineDisplay(h);
 
       return (
         '<tr class="hover:bg-[#17202e] transition-colors font-mono tabular-nums text-[11px]">' +
-          '<td class="px-2.5 sm:px-3.5 py-2.5 text-[#9fb0c5] whitespace-nowrap">' +
+          '<td class="px-2.5 py-2.5 text-[#9fb0c5] whitespace-nowrap">' +
             '<div class="text-[#f1f5f9] font-medium">' + cTime + '</div>' +
             entryTimeHtml +
           '</td>' +
-          '<td class="px-2.5 sm:px-3.5 py-2.5 font-sans font-bold text-[#f1f5f9] whitespace-nowrap">' +
+          '<td class="px-2.5 py-2.5 font-sans font-bold text-[#f1f5f9] whitespace-nowrap">' +
             '<div class="flex items-center gap-1.5">' +
               '<a href="' + escapeHtml(tvUrl) + '" target="_blank" rel="noopener noreferrer" title="在新标签页打开 ' + safeSym + ' TradingView 图表" class="text-[#f1f5f9] hover:text-[#8ab8ff] hover:underline inline-flex items-center gap-1">' +
                 '<span>' + safeSym + '</span>' + EXT_ARROW_SVG +
               '</a>' +
-              '<span class="text-[10px] font-mono font-semibold ' + sideCls + '">' + escapeHtml(side) + '</span>' +
+              sideBadgeHtml +
               '<button type="button" class="row-kline-chip" data-kline-kind="trade" data-idx="' + idx + '" title="预览 ' + safeSym + ' 15m/1h K线">15m图</button>' +
             '</div>' +
           '</td>' +
-          '<td class="px-2.5 sm:px-3.5 py-2.5 text-right text-[#f1f5f9] whitespace-nowrap">' + notionalCellHtml + '</td>' +
-          '<td class="px-2.5 sm:px-3.5 py-2.5 text-right ' + (entryStr === '--' ? 'text-[#7f91a8]' : 'text-[#9fb0c5]') + ' whitespace-nowrap">' + escapeHtml(entryStr) + '</td>' +
-          '<td class="px-2.5 sm:px-3.5 py-2.5 text-right ' + (exitStr === '--' ? 'text-[#7f91a8]' : 'text-[#f1f5f9] font-semibold') + ' whitespace-nowrap">' + escapeHtml(exitStr) + '</td>' +
-          '<td class="px-2.5 sm:px-3.5 py-2.5 text-right whitespace-nowrap ' + pnlCls + '">' + escapeHtml(formatMoney(pnlVal, { signed: true })) + '</td>' +
-          '<td class="px-2.5 sm:px-3.5 py-2.5 text-right whitespace-nowrap ' + pctCls + '">' + escapeHtml(pctText) + '</td>' +
-          '<td class="px-2.5 sm:px-3.5 py-2.5 text-right ' + (dur === '--' ? 'text-[#7f91a8]' : 'text-[#9fb0c5]') + ' whitespace-nowrap">' + dur + '</td>' +
+          '<td class="px-2.5 py-2.5 text-right text-[#f1f5f9] whitespace-nowrap col-hist-compact">' + notionalCellHtml + '</td>' +
+          '<td class="px-2.5 py-2.5 text-right ' + (entryStr === '--' ? 'cell-placeholder' : 'text-[#9fb0c5]') + ' whitespace-nowrap col-hist-compact">' + escapeHtml(entryStr) + '</td>' +
+          '<td class="px-2.5 py-2.5 text-right ' + (exitStr === '--' ? 'cell-placeholder' : 'text-[#f1f5f9] font-semibold') + ' whitespace-nowrap col-hist-compact">' + escapeHtml(exitStr) + '</td>' +
+          '<td class="px-2.5 py-2.5 text-right whitespace-nowrap ' + pnlCls + '">' + escapeHtml(formatMoney(pnlVal, { signed: true })) + '</td>' +
+          '<td class="px-2.5 py-2.5 text-right whitespace-nowrap col-hist-compact ' + pctCls + '">' + escapeHtml(pctText) + '</td>' +
+          '<td class="px-2.5 py-2.5 text-right ' + (dur === '--' ? 'cell-placeholder' : 'text-[#9fb0c5]') + ' whitespace-nowrap col-hist-compact">' + dur + '</td>' +
           '<td class="px-2.5 sm:px-3.5 py-2.5 whitespace-nowrap">' + renderCloseReasonBadge(h.close_reason) + '</td>' +
-          '<td class="px-2.5 sm:px-3.5 py-2.5 ' + (tlDisplay !== '--' ? 'text-[#9fb0c5]' : 'text-[#7f91a8]') + ' whitespace-nowrap">' + escapeHtml(tlDisplay) + '</td>' +
+          '<td class="px-2.5 py-2.5 ' + (tlDisplay !== '--' ? 'text-[#9fb0c5]' : 'cell-placeholder') + ' whitespace-nowrap col-hist-compact">' + escapeHtml(tlDisplay) + '</td>' +
         '</tr>'
       );
     }).join('');

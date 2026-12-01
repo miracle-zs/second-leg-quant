@@ -620,6 +620,96 @@ th[aria-sort="descending"] .sort-icon .arrow-up {
   white-space: nowrap;
 }
 
+/* Account Ledger Tables: Missing-Value De-emphasis, Filter Summary & Risk Row Anchors */
+#active-positions-table-wrap,
+#history-table-wrap {
+  contain: layout style;
+}
+
+.cell-placeholder {
+  color: var(--ink-muted);
+  opacity: 0.42;
+  font-weight: 400;
+}
+
+.filter-summary-strip {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 1.4;
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-control);
+  color: var(--ink-secondary);
+}
+
+.filter-summary-sep {
+  color: var(--border-strong);
+}
+
+#trade-history-table .col-hist-compact {
+  width: 1%;
+  white-space: nowrap;
+}
+
+#active-positions-tbody tr.pos-row-alert {
+  background-color: rgba(242, 85, 101, 0.055);
+}
+
+#active-positions-tbody tr.pos-row-alert > td:first-child {
+  box-shadow: inset 1px 0 0 var(--sig-crimson);
+}
+
+#active-positions-tbody tr.pos-row-locked {
+  background-color: rgba(34, 197, 139, 0.04);
+}
+
+#active-positions-tbody tr.pos-row-locked > td:first-child {
+  box-shadow: inset 1px 0 0 var(--sig-emerald);
+}
+
+#active-positions-tbody tr.pos-row-unmonitored {
+  background-color: rgba(240, 180, 41, 0.035);
+}
+
+#active-positions-tbody tr.pos-row-unmonitored > td:first-child {
+  box-shadow: inset 1px 0 0 var(--sig-amber);
+}
+
+#active-positions-tbody tr.pos-row-monitored > td:first-child {
+  box-shadow: inset 1px 0 0 rgba(59, 130, 246, 0.55);
+}
+
+#active-positions-tbody tr:hover {
+  background-color: var(--bg-row-hover);
+}
+
+.pos-lock-track {
+  width: 72px;
+  height: 2px;
+  background-color: var(--border-subtle);
+  border-radius: 1px;
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.pos-lock-fill {
+  display: block;
+  height: 100%;
+  background-color: var(--sig-cobalt);
+}
+
+.pos-lock-fill-warm {
+  background-color: var(--sig-amber);
+}
+
+.pos-lock-fill-locked {
+  background-color: var(--sig-emerald);
+}
+
 .filter-chip-btn {
   display: inline-flex;
   align-items: center;

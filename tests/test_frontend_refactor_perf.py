@@ -965,6 +965,197 @@ class TestFrontendRefactorAndPerf(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, msg=f"stdout={res.stdout}\nstderr={res.stderr}")
 
+    def test_direction_c_account_charts_tables_and_risk_anchors(self):
+        account_html_path = ROOT_DIR / "web/account.html"
+        account_html = account_html_path.read_text(encoding="utf-8")
+        styles_css = (ROOT_DIR / "web/styles.css").read_text(encoding="utf-8")
+
+        # 1. Static size, zero inline <style>, and CSS token contracts
+        self.assertLess(account_html_path.stat().st_size, 35 * 1024)
+        self.assertNotIn("<style", account_html.lower())
+        for css_marker in (
+            ".cell-placeholder",
+            ".filter-summary-strip",
+            ".col-hist-compact",
+            "tr.pos-row-alert",
+            "tr.pos-row-locked",
+            "tr.pos-row-unmonitored",
+            "tr.pos-row-monitored",
+            ".pos-lock-track",
+            "#active-positions-table-wrap,",
+        ):
+            self.assertIn(css_marker, styles_css, f"Missing CSS rule: {css_marker}")
+        self.assertIn("filter-summary-strip", account_html)
+        self.assertIn("col-hist-compact", account_html)
+
+        # 2. Runtime Node VM checks for charts, tooltips, active position anchors, and history SNR
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "node is required to test Direction C contracts")
+
+        script = textwrap.dedent(
+            """
+            const assert = require('assert');
+            const fs = require('fs');
+            const path = require('path');
+            const vm = require('vm');
+
+            const root = process.cwd();
+            const commonCode = fs.readFileSync(path.join(root, 'web/common.js'), 'utf8');
+            const acctTablesCode = fs.readFileSync(path.join(root, 'web/account-tables.js'), 'utf8');
+            const acctChartsCode = fs.readFileSync(path.join(root, 'web/account-charts.js'), 'utf8');
+
+            const els = {};
+            const makeEl = (id) => {
+              const cls = new Set();
+              return {
+                id,
+                value: '',
+                hidden: false,
+                textContent: '',
+                innerHTML: '',
+                title: '',
+                className: '',
+                isConnected: true,
+                classList: {
+                  add(...c) { c.forEach((x) => cls.add(x)); },
+                  remove(...c) { c.forEach((x) => cls.delete(x)); },
+                  toggle(c, f) { if (f === undefined) { if (cls.has(c)) cls.delete(c); else cls.add(c); } else if (f) cls.add(c); else cls.delete(c); },
+                  contains: (c) => cls.has(c),
+                },
+                setAttribute() {},
+                getAttribute: () => null,
+              };
+            };
+            const getEl = (id) => (els[id] ||= makeEl(id));
+
+            const charts = {};
+            let winLossUpdates = 0;
+            function FakeChart(canvas, config) {
+              this.canvas = canvas;
+              this.data = config.data;
+              this.options = config.options;
+              this.plugins = config.plugins || [];
+              this.update = () => { if (canvas.id === 'chart-win-loss') winLossUpdates += 1; };
+              this.destroy = () => {};
+              charts[canvas.id] = this;
+            }
+            FakeChart.defaults = { color: '', font: {}, borderColor: '' };
+
+            const win = {
+              Chart: FakeChart,
+              document: {
+                getElementById: getEl,
+                querySelector: () => null,
+                querySelectorAll: () => [],
+              },
+              console: { error() {}, warn() {} },
+            };
+            win.window = win;
+            vm.runInNewContext(commonCode, win);
+            win.SecondLegCommon.setTvLayoutId('ig0LuDL8');
+            vm.runInNewContext(acctTablesCode, win);
+            vm.runInNewContext(acctChartsCode, win);
+
+            const T = win.SecondLegAccountTables;
+            const Ch = win.SecondLegAccountCharts;
+
+            // 2a. Charts: doughnut PF center readout & signature, bar maxBarThickness/grace, tooltip deltas/shares
+            let payload = {
+              summary: { initial_capital: 10000, net_external_transfers: 0, win_count: 6, loss_count: 4, breakeven_count: 0, win_rate_pct: 60.0, profit_factor: 2.45 },
+              equity_curve: [{ datetime: '2026-12-01 10:00:00', equity: 10850 }],
+              daily_pnl: [{ date: '2026-12-01', net_pnl: 850, trades_count: 3 }],
+              pnl_distribution: { bins: [{ label: '+5~10%', min: 5, max: 10, count: 6, trades: ['AAAUSDT'] }, { label: '-5~0%', min: -5, max: 0, count: 4, trades: ['BBBUSDT'] }] },
+            };
+            const chartDeps = {
+              setText: (id, txt) => T.setText(id, txt, getEl),
+              setSignedColorClass: T.setSignedColorClass,
+              getAccountData: () => payload,
+            };
+            Ch.updateCharts(payload, chartDeps);
+
+            const dailyChart = charts['chart-daily-pnl'];
+            assert.strictEqual(dailyChart.data.datasets[0].maxBarThickness, 32);
+            assert.strictEqual(dailyChart.options.scales.y.grace, '14%');
+
+            const distChart = charts['chart-pnl-dist'];
+            assert.strictEqual(distChart.data.datasets[0].maxBarThickness, 30);
+            assert.strictEqual(distChart.options.scales.y.grace, '14%');
+            const distTip = distChart.options.plugins.tooltip.callbacks.label({ dataIndex: 0, raw: 6 });
+            assert.ok(distTip.includes('60.0%'), `Expected dist tooltip share %, got ${distTip}`);
+
+            const eqTip = charts['chart-equity-curve'].options.plugins.tooltip.callbacks.label({ datasetIndex: 0, dataset: { label: '账户总资产' }, raw: 10850 });
+            assert.ok(Array.isArray(eqTip) && eqTip[1].includes('+$850.00') && eqTip[1].includes('+8.50%'), `Expected equity baseline delta, got ${JSON.stringify(eqTip)}`);
+
+            const wlChart = charts['chart-win-loss'];
+            assert.strictEqual(wlChart.options.radius, '86%');
+            assert.strictEqual(wlChart.options.cutout, '74%');
+            const wlTip = wlChart.options.plugins.tooltip.callbacks.label({ label: '盈利', raw: 6 });
+            assert.strictEqual(wlTip, '盈利: 6 笔 (60.0%)');
+
+            const drawnTexts = [];
+            wlChart.plugins[0].afterDraw({
+              chartArea: { left: 0, right: 200, top: 0, bottom: 200 },
+              ctx: { save() {}, restore() {}, fillText(t) { drawnTexts.push(t); } },
+              getDatasetMeta: () => ({ data: [{ x: 100, y: 100 }] }),
+            });
+            assert.ok(drawnTexts.includes('60.0%'), `Expected win rate in center, got ${JSON.stringify(drawnTexts)}`);
+            assert.ok(drawnTexts.includes('PF 2.45'), `Expected PF readout in center, got ${JSON.stringify(drawnTexts)}`);
+            assert.ok(drawnTexts.includes('6W · 4L'), `Expected W·L record in center, got ${JSON.stringify(drawnTexts)}`);
+
+            // Changing profit_factor invalidates doughnut signature
+            payload = { ...payload, summary: { ...payload.summary, profit_factor: 1.80 } };
+            Ch.updateCharts(payload, chartDeps);
+            assert.strictEqual(winLossUpdates, 1, 'Expected winLoss chart update when profit_factor changes');
+
+            // 2b. Active positions: risk anchors, +6% progress bar using highest_price, active stop price, unmonitored short, missing trendline
+            const positions = [
+              { symbol: 'LOCKUSDT', side: 'LONG', risk_monitored: true, entry_price: 10.0, mark_price: 10.7, highest_price: 10.8, leverage: 5, notional: 500, amount: 50, unrealized_pnl: 35, roe_pct: 35, trailing_stop_triggered: true, trailing_stop_price: 10.1, stop_loss_notified: false, trendline_label: 'TL#1' },
+              { symbol: 'WARNUSDT', side: 'LONG', risk_monitored: true, entry_price: 10.0, mark_price: 9.8, highest_price: 10.1, leverage: 5, notional: 490, amount: 50, unrealized_pnl: -10, roe_pct: -10, trailing_stop_triggered: false, stop_loss_notified: true, trendline_label: 'TL#2' },
+              { symbol: 'PROGUSDT', side: 'LONG', risk_monitored: true, entry_price: 10.0, mark_price: 10.2, highest_price: 10.45, leverage: 5, notional: 510, amount: 50, unrealized_pnl: 10, roe_pct: 10, trailing_stop_triggered: false, stop_loss_notified: false, trendline_label: '--' },
+              { symbol: 'SHRTUSDT', side: 'SHORT', risk_monitored: false, entry_price: 10.0, mark_price: 9.9, leverage: 5, notional: 495, amount: 50, unrealized_pnl: 5, roe_pct: 5 },
+            ];
+            T.renderActivePositions(positions, getEl);
+            const posHtml = els['active-positions-tbody'].innerHTML;
+            assert.ok(posHtml.includes('pos-row-locked'), 'Expected pos-row-locked for triggered trailing stop');
+            assert.ok(posHtml.includes('保本线 $10.1000'), 'Expected trailing_stop_price display');
+            assert.ok(posHtml.includes('pos-row-alert'), 'Expected pos-row-alert for stop_loss_notified');
+            assert.ok(posHtml.includes('pos-row-monitored'), 'Expected pos-row-monitored for active long');
+            assert.ok(posHtml.includes('+4.5% / +6%'), 'Expected peak gain progress toward +6%');
+            assert.ok(posHtml.includes('pos-lock-fill-warm'), 'Expected warm progress highlight when peak >= 4%');
+            assert.ok(posHtml.includes('待匹配画线'), 'Expected missing trendline indicator for unlinked long');
+            assert.ok(posHtml.includes('pos-row-unmonitored'), 'Expected pos-row-unmonitored for short');
+
+            // 2c. History table: .cell-placeholder for missing fields & filtered summary visible even when filter matches 100% of rows
+            const histAccount = {
+              trade_history: [
+                { symbol: 'AAAUSDT', side: 'LONG', outcome: 'WIN', net_pnl: 120, pnl_pct: null, entry_price: null, exit_price: null, entry_notional: null, amount: null, duration_str: '--', close_reason: '币安实盘平仓', closed_at: '2026-12-01 12:00:00', closed_ts: 200 },
+                { symbol: 'BBBUSDT', side: 'LONG', outcome: 'LOSS', net_pnl: -40, pnl_pct: null, entry_price: null, exit_price: null, entry_notional: null, amount: null, duration_str: '--', close_reason: '币安实盘平仓', closed_at: '2026-12-01 11:00:00', closed_ts: 100 },
+              ],
+            };
+            T.prepareHistorySearchKeys(histAccount.trade_history);
+            getEl('history-side-filter').value = 'LONG'; // matches 2/2 (100% of rows)
+            T.renderHistoryTable(histAccount, { column: 'closed_ts', asc: false }, 1, { getEl });
+            assert.strictEqual(els['history-filtered-summary'].hidden, false, 'Active filter matching all rows must still display summary');
+            assert.ok(els['history-filtered-summary'].textContent.includes('+$80.00'));
+            assert.ok(els['history-filtered-summary'].textContent.includes('50.0%'));
+            assert.ok(els['history-filtered-summary'].innerHTML.includes('text-[#38d99f]'));
+            assert.ok(els['history-tbody'].innerHTML.includes('cell-placeholder'), 'Expected cell-placeholder de-emphasis on -- values');
+
+            getEl('history-side-filter').value = '';
+            T.renderHistoryTable(histAccount, { column: 'closed_ts', asc: false }, 1, { getEl });
+            assert.strictEqual(els['history-filtered-summary'].hidden, true, 'Clearing all filters hides summary');
+            """
+        )
+
+        res = subprocess.run(
+            [node_bin, "-e", script],
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, msg=f"stdout={res.stdout}\nstderr={res.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

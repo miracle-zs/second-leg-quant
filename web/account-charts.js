@@ -128,13 +128,26 @@
           return;
         }
         const winRateStr = isFiniteNumber(s.win_rate_pct) ? (Number(s.win_rate_pct).toFixed(1) + '%') : '--';
+        let pfText = 'PF --';
+        let pfColor = '#9fb0c5';
+        if (isFiniteNumber(s.profit_factor)) {
+          const pfVal = Number(s.profit_factor);
+          pfText = 'PF ' + pfVal.toFixed(2);
+          pfColor = pfVal >= 1.5 ? '#38d99f' : (pfVal >= 1.0 ? '#8ab8ff' : '#f8717e');
+        } else if (w > 0 && l === 0) {
+          pfText = 'PF 全胜';
+          pfColor = '#38d99f';
+        }
         const subStr = b > 0 ? (w + 'W · ' + l + 'L · ' + b + 'BE') : (w + 'W · ' + l + 'L');
         ctx.fillStyle = '#f1f5f9';
-        ctx.font = '700 22px "JetBrains Mono", "SF Mono", monospace';
-        ctx.fillText(winRateStr, cx, cy - 8);
-        ctx.fillStyle = '#9fb0c5';
-        ctx.font = '500 11px "JetBrains Mono", "SF Mono", monospace';
-        ctx.fillText(subStr, cx, cy + 14);
+        ctx.font = '700 20px "JetBrains Mono", "SF Mono", monospace';
+        ctx.fillText(winRateStr, cx, cy - 13);
+        ctx.fillStyle = pfColor;
+        ctx.font = '600 11px "JetBrains Mono", "SF Mono", monospace';
+        ctx.fillText(pfText, cx, cy + 6);
+        ctx.fillStyle = '#7f91a8';
+        ctx.font = '500 10px "JetBrains Mono", "SF Mono", monospace';
+        ctx.fillText(subStr, cx, cy + 21);
         ctx.restore();
       },
     };
@@ -407,14 +420,15 @@
           pointBackgroundColor: '#3b82f6',
           borderWidth: 1.75,
         }];
+        const baselineVal = hasInitialCapital
+          ? (Number(summary.initial_capital) + (isFiniteNumber(summary.net_external_transfers) ? Number(summary.net_external_transfers) : 0))
+          : null;
         if (hasInitialCapital) {
-          const cap = Number(summary.initial_capital);
           const hasTransfers = isFiniteNumber(summary.net_external_transfers);
           const netTransfers = hasTransfers ? Number(summary.net_external_transfers) : 0;
-          const baseline = cap + netTransfers;
           datasets.push({
             label: hasTransfers && netTransfers !== 0 ? '净投入基准线' : '本金基准线',
-            data: chartEquityCurve.map(() => baseline),
+            data: chartEquityCurve.map(() => baselineVal),
             borderColor: '#7f91a8',
             borderDash: [4, 4],
             borderWidth: 1.2,
@@ -429,22 +443,33 @@
           options: {
             responsive: true,
             maintainAspectRatio: false,
+            layout: { padding: { top: 8, right: 6, bottom: 2, left: 2 } },
             interaction: { mode: 'index', intersect: false },
             plugins: {
               emptyState: { text: '暂无净值数据' },
               tooltip: {
                 ...tooltipConfig,
                 callbacks: {
-                  label: (c) => c.dataset.label + ': ' + formatMoneyShort(c.raw),
+                  label: (c) => {
+                    const baseLine = c.dataset.label + ': ' + formatMoneyShort(c.raw);
+                    if (c.datasetIndex === 0 && isFiniteNumber(baselineVal) && baselineVal > 0 && isFiniteNumber(c.raw)) {
+                      const diff = Number(c.raw) - baselineVal;
+                      const pct = (diff / baselineVal) * 100;
+                      const sign = pct > 0 ? '+' : '';
+                      return [baseLine, '较基准: ' + formatMoneyShort(diff, { signed: true }) + ' (' + sign + pct.toFixed(2) + '%)'];
+                    }
+                    return baseLine;
+                  },
                 },
               },
               legend: { display: false },
             },
             scales: {
-              x: { grid: { display: false }, ticks: { maxTicksLimit: 7, font: { size: 10 } } },
+              x: { grid: { display: false }, ticks: { maxTicksLimit: 7, maxRotation: 0, autoSkipPadding: 14, padding: 6, font: { size: 10 } } },
               y: {
+                grace: '6%',
                 grid: { color: 'rgba(34, 43, 56, 0.6)' },
-                ticks: { font: { size: 10 }, callback: formatAxisUsd },
+                ticks: { padding: 6, font: { size: 10 }, callback: formatAxisUsd },
               },
             },
           },
@@ -481,15 +506,15 @@
               hoverBackgroundColor: dValues.map((v) => (v >= 0 ? '#22c58b' : '#f25565')),
               borderRadius: 3,
               borderSkipped: false,
-              maxBarThickness: 38,
-              barPercentage: 0.55,
-              categoryPercentage: 0.65,
+              maxBarThickness: 32,
+              barPercentage: 0.52,
+              categoryPercentage: 0.62,
             }],
           },
           options: {
             responsive: true,
             maintainAspectRatio: false,
-            layout: { padding: { top: 20, bottom: 18 } },
+            layout: { padding: { top: 18, right: 6, bottom: 16, left: 2 } },
             plugins: {
               emptyState: { text: '暂无每日盈亏' },
               barValueLabels: {
@@ -516,13 +541,14 @@
               legend: { display: false },
             },
             scales: {
-              x: { grid: { display: false }, ticks: { maxTicksLimit: 10, font: { size: 10 } } },
+              x: { grid: { display: false }, ticks: { maxTicksLimit: 10, maxRotation: 0, autoSkipPadding: 10, padding: 6, font: { size: 10 } } },
               y: {
+                grace: '14%',
                 grid: {
                   color: (ctx) => (ctx && ctx.tick && ctx.tick.value === 0 ? '#324055' : 'rgba(34, 43, 56, 0.55)'),
                   lineWidth: (ctx) => (ctx && ctx.tick && ctx.tick.value === 0 ? 1.5 : 1),
                 },
-                ticks: { font: { size: 10 }, callback: formatAxisUsd },
+                ticks: { padding: 6, font: { size: 10 }, callback: formatAxisUsd },
               },
             },
           },
@@ -533,8 +559,9 @@
 
     const winLossCanvas = global.document.getElementById('chart-win-loss');
     if (winLossCanvas) {
-      const wlSig = `${winCount}|${lossCount}|${beCount}|${summary.win_rate_pct}`;
+      const wlSig = `${winCount}|${lossCount}|${beCount}|${summary.win_rate_pct}|${summary.profit_factor}`;
       if (!isChartSignatureCurrent('winLoss', winLossCanvas, wlSig)) {
+        const wlTotal = winCount + lossCount + beCount;
         upsertChart('winLoss', winLossCanvas, {
           type: 'doughnut',
           plugins: [createDoughnutCenterPlugin(getAccountData)],
@@ -551,10 +578,21 @@
           options: {
             responsive: true,
             maintainAspectRatio: false,
-            cutout: '76%',
+            radius: '86%',
+            cutout: '74%',
+            layout: { padding: { top: 8, right: 8, bottom: 2, left: 8 } },
             plugins: {
-              tooltip: tooltipConfig,
-              legend: { position: 'bottom', labels: { boxWidth: 10, padding: 14, font: { size: 11 } } },
+              tooltip: {
+                ...tooltipConfig,
+                callbacks: {
+                  label: (c) => {
+                    const count = isFiniteNumber(c.raw) ? Number(c.raw) : 0;
+                    const share = wlTotal > 0 ? ((count / wlTotal) * 100).toFixed(1) + '%' : '0.0%';
+                    return c.label + ': ' + count + ' 笔 (' + share + ')';
+                  },
+                },
+              },
+              legend: { position: 'bottom', labels: { boxWidth: 10, padding: 12, font: { size: 11 } } },
             },
           },
         });
@@ -584,14 +622,14 @@
               backgroundColor: binColors,
               borderRadius: 3,
               borderSkipped: false,
-              maxBarThickness: 34,
-              barPercentage: 0.6,
+              maxBarThickness: 30,
+              barPercentage: 0.56,
             }],
           },
           options: {
             responsive: true,
             maintainAspectRatio: false,
-            layout: { padding: { top: 20 } },
+            layout: { padding: { top: 18, right: 6, bottom: 2, left: 2 } },
             plugins: {
               emptyState: { enabled: true, text: '暂无交易样本', emptyWhenNonPositive: true },
               barValueLabels: {
@@ -606,21 +644,24 @@
                     const curData = typeof getAccountData === 'function' ? getAccountData() : null;
                     const curBins = curData && curData.pnl_distribution ? curData.pnl_distribution.bins : [];
                     const bin = curBins[c.dataIndex];
+                    const count = isFiniteNumber(c.raw) ? Number(c.raw) : 0;
+                    const shareStr = totalBinned > 0 ? (' (' + ((count / totalBinned) * 100).toFixed(1) + '%)') : '';
                     const syms = bin && Array.isArray(bin.trades) && bin.trades.length > 0
-                      ? ' (' + bin.trades.slice(0, 5).join(', ') + (bin.trades.length > 5 ? '…' : '') + ')'
+                      ? ' · ' + bin.trades.slice(0, 5).join(', ') + (bin.trades.length > 5 ? '…' : '')
                       : '';
-                    return '笔数: ' + c.raw + ' 笔' + syms;
+                    return '笔数: ' + count + ' 笔' + shareStr + syms;
                   },
                 },
               },
               legend: { display: false },
             },
             scales: {
-              x: { grid: { display: false }, ticks: { font: { size: 10 } } },
+              x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkipPadding: 8, padding: 6, font: { size: 10 } } },
               y: {
                 beginAtZero: true,
+                grace: '14%',
                 grid: { color: 'rgba(34, 43, 56, 0.55)' },
-                ticks: { precision: 0, font: { size: 10 } },
+                ticks: { precision: 0, padding: 6, font: { size: 10 } },
               },
             },
           },
