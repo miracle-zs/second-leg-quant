@@ -479,7 +479,7 @@ class TestDaemonTransactionDecouplingAndFixes(unittest.TestCase):
             + "\n"
             + (ROOT_DIR / "web/candidates.js").read_text(encoding="utf-8")
         )
-        self.assertLess(cand_js.index("const prevSortVal"), cand_js.index("c.turnover_ratio = trVal"))
+        self.assertLess(cand_js.index("const prevSortVal"), cand_js.index("const oldPrice = applyLiveTickerToCandidate"))
         self.assertIn("formatBeijingTime", cand_js)
         self.assertIn("checkSnapshotVersion().then", cand_js)
 
@@ -773,7 +773,7 @@ class TestDaemonAndWebFailFastContracts(unittest.TestCase):
               vm.runInNewContext(candRenderCode, win2);
               const candTestCode = candCode.replace(
                 /\\}\\)\\(\\);\\s*$/,
-                'window.__candTest = { updateKpiCards, loadCandidateSnapshot, getEffectiveSupply };})();'
+                'window.__candTest = { updateKpiCards, loadCandidateSnapshot };})();'
               );
               vm.runInNewContext(candTestCode, win2);
               win2.__candTest.updateKpiCards(payloadToServe.candidates);
@@ -783,8 +783,8 @@ class TestDaemonAndWebFailFastContracts(unittest.TestCase):
                 win2.SecondLegCommon.formatBeijingTime('2026-11-25T12:00:00+08:00', { suffix: ' (北京时间)' }),
                 '2026-11-25 12:00:00 (北京时间)'
               );
-              assert.strictEqual(win2.__candTest.getEffectiveSupply({ circulating_supply: 5000000, multiplier: 1000 }), 5000);
-              assert.strictEqual(win2.__candTest.getEffectiveSupply({ market_cap_usd: 1000000, price: 2 }), 0);
+              assert.strictEqual(win2.SecondLegCandidatesRender.getEffectiveSupply({ circulating_supply: 5000000, multiplier: 1000 }), 5000);
+              assert.strictEqual(win2.SecondLegCandidatesRender.getEffectiveSupply({ market_cap_usd: 1000000, price: 2 }), 0);
 
               // Malformed candidate item (missing symbol) must fail fast
               payloadToServe = { updated_at: '2026-11-25T12:00:00+08:00', candidates: [{ price: 1.0 }] };
@@ -1008,7 +1008,7 @@ class TestDaemonAndWebFailFastContracts(unittest.TestCase):
               const dailyTooltip = dailyOptionsRef.plugins.tooltip.callbacks.label({ dataIndex: 0, raw: 80 });
               assert.deepStrictEqual(Array.from(dailyTooltip), ['当日净盈亏: +$80.00', '成交笔数: 2 笔']);
               const distTooltip = distOptionsRef.plugins.tooltip.callbacks.label({ dataIndex: 0, raw: 2 });
-              assert.strictEqual(distTooltip, '笔数: 2 笔 (BTCUSDT, ETHUSDT)');
+              assert.strictEqual(distTooltip, '笔数: 2 笔 (100.0%) · BTCUSDT, ETHUSDT');
 
               // AbortController supersedes in-flight tryLoadData cleanly without logging errors
               const p1 = winAcct.__acctTest.tryLoadData();
