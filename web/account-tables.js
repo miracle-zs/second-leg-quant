@@ -26,7 +26,7 @@
     BINANCE_REALTIME: {
       className: 'px-2 py-0.5 font-medium bg-[#22c58b]/10 text-[#38d99f] inline-flex items-center gap-1.5',
       dotClass: 'bg-[#22c58b]',
-      label: '币安实盘在线',
+      label: '账户数据',
     },
     BINANCE_PARTIAL: {
       className: 'px-2 py-0.5 font-medium bg-[#f0b429]/[0.12] text-[#f5c451] inline-flex items-center gap-1.5',
@@ -67,6 +67,17 @@
       label: mode ? ('接口状态异常 (' + mode + ')') : '接口状态缺失',
       title: '',
     };
+    if (mode === 'BINANCE_REALTIME') {
+      const ageMinutes = Math.max(0, Math.floor((Date.now() - Common.parseBeijingTimestamp(accountData.generated_at)) / 60000));
+      const knownAge = Number.isFinite(ageMinutes);
+      const delayed = ageMinutes >= 10; // Two scheduled account sync intervals.
+      const age = ageMinutes === 0 ? '刚刚更新' : ageMinutes + ' 分钟前更新';
+      Common.updateStatusBadge(badge, cache, {
+        ...(knownAge && !delayed ? spec : API_STATUS_BADGE_MAP.BINANCE_PARTIAL),
+        label: knownAge ? (delayed ? '同步延迟' : spec.label) + ' · ' + age : '快照时间未知',
+      });
+      return;
+    }
     Common.updateStatusBadge(badge, cache, spec);
   }
 

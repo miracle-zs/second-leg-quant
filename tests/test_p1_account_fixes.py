@@ -184,12 +184,14 @@ class TestAccountP1Fixes(unittest.TestCase):
                 if (t) t.cleared = true;
               }
 
+              let nowMs = Date.parse('2026-11-25T12:09:59+08:00');
               let accountMode = 'FAIL';
               let pendingAccountRequests = [];
               let accountFetchCount = 0;
               let currentPayload = null;
 
               const win = {
+                Date: class extends Date { static now() { return nowMs; } },
                 document: {
                   hidden: false,
                   readyState: 'complete',
@@ -363,6 +365,8 @@ class TestAccountP1Fixes(unittest.TestCase):
               assert.strictEqual(getEl('history-pagination-bar').hidden, false);
 
               // #17: aria-live status badge deduplication across identical polls
+              const badge = getEl('api-status-badge');
+              assert.ok(badge.innerHTML.includes('账户数据 · 9 分钟前更新'));
               const badgeWritesAfterFirstOk = getEl('api-status-badge')._innerHtmlWrites;
               await win.__acctTest.tryLoadData();
               await win.__acctTest.tryLoadData();
@@ -386,6 +390,7 @@ class TestAccountP1Fixes(unittest.TestCase):
 
               // Complete newer load -> spinner stops, button re-enabled, fresh 30s timer scheduled
               const activeTimersBefore = scheduledTimers.filter((t) => !t.cleared && t.ms === 30000).length;
+              nowMs += 1000;
               pendingAccountRequests[pendingAccountRequests.length - 1].resolve({
                 ok: true,
                 status: 304,
@@ -393,11 +398,20 @@ class TestAccountP1Fixes(unittest.TestCase):
                 text: async () => '',
               });
               await pNew;
+              assert.ok(badge.innerHTML.includes('同步延迟 · 10 分钟前更新'));
               assert.strictEqual(spinner.classList.contains('animate-spin'), false);
               assert.strictEqual(refreshBtn.disabled, false);
               assert.strictEqual(refreshBtn.hasAttribute('aria-busy'), false);
               assert.strictEqual(scheduledTimers.filter((t) => !t.cleared && t.ms === 30000).length, 1);
               assert.ok(activeTimersBefore <= 1);
+
+              accountMode = 'FAIL';
+              await win.__acctTest.tryLoadData();
+              assert.ok(badge.innerHTML.includes('数据拉取失败'));
+              accountMode = 'OK';
+              currentPayload.generated_at = '2026-11-25T04:10:00Z';
+              await win.__acctTest.tryLoadData();
+              assert.ok(badge.innerHTML.includes('账户数据 · 刚刚更新'));
 
               // #7: pagehide destroys remaining chart instances & clears timers
               const destroyBeforePagehide = destroyCalls;

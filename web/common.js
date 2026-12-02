@@ -421,21 +421,19 @@
     return String(n).padStart(2, '0');
   }
 
+  function parseBeijingTimestamp(rawVal) {
+    if (typeof rawVal === 'number') return rawVal;
+    const trimmed = String(rawVal ?? '').trim();
+    const parseTarget = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)
+      ? trimmed.replace(' ', 'T') + '+08:00'
+      : trimmed;
+    return Date.parse(parseTarget);
+  }
+
   function formatBeijingTime(rawVal, opts) {
-    if (rawVal === null || rawVal === undefined) return '--';
-    let tsMs;
-    if (typeof rawVal === 'number') {
-      if (!Number.isFinite(rawVal)) return '--';
-      tsMs = rawVal;
-    } else {
-      const trimmed = String(rawVal).trim();
-      if (!trimmed || trimmed === '--') return '--';
-      const parseTarget = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)
-        ? trimmed.replace(' ', 'T') + '+08:00'
-        : trimmed;
-      const parsed = new Date(parseTarget);
-      if (Number.isNaN(parsed.getTime())) return trimmed;
-      tsMs = parsed.getTime();
+    const tsMs = parseBeijingTimestamp(rawVal);
+    if (!Number.isFinite(tsMs)) {
+      return typeof rawVal === 'string' && rawVal.trim() ? rawVal.trim() : '--';
     }
     const bj = toBeijingDate(tsMs);
     const options = opts || {};
@@ -654,6 +652,7 @@
     getTvUrl,
     fetchJsonWithTimeout,
     toBeijingDate,
+    parseBeijingTimestamp,
     formatBeijingTime,
     setIfChanged,
     focusSafely,
