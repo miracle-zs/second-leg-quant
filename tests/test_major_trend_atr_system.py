@@ -1,0 +1,556 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Comprehensive regression tests for v4.0 Major Trend Bidirectional & ATR Risk System."""
+
+from __future__ import annotations
+
+import json
+import math
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.parse
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = ROOT_DIR / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+import alert_notifier as an  # noqa: E402
+import alert_risk_checks as arc  # noqa: E402
+import binance_client as bc  # noqa: E402
+import binance_position_client as bpc  # noqa: E402
+import config  # noqa: E402
+import db_store  # noqa: E402
+import scan_second_leg_pool as ssp  # noqa: E402
+import trade_alert_daemon as tad  # noqa: E402
+import trade_enrichment as te  # noqa: E402
+import tv_trendline_engine as tve  # noqa: E402
+
+
+def _make_ohlc_bars(
+    closes: list[float],
+    *,
+    spread_pct: float = 0.006,
+    wick_mult: float = 0.2,
+    start_ts: int = 1_795_000_000,
+    step_sec: int = 3600,
+) -> list[dict[str, float | int | bool | str]]:
+    bars = []
+    for idx, c in enumerate(closes):
+        prev_c = closes[idx - 1] if idx > 0 else c
+        open_p = prev_c
+        body_hi = max(open_p, c)
+        body_lo = min(open_p, c)
+        half_rng = max(c * spread_pct * 0.5, abs(c - open_p) * 0.5)
+        wick = half_rng * wick_mult
+        high_p = max(body_hi + wick, body_lo + c * spread_pct)
+        low_p = min(body_lo - wick, body_hi - c * spread_pct)
+        open_t = start_ts + idx * step_sec
+        bars.append({
+            "open_time": open_t,
+            "close_time": open_t + step_sec - 1,
+            "open": open_p,
+            "high": high_p,
+            "low": low_p,
+            "close": c,
+            "volume": 1000.0,
+            "is_closed": True,
+        })
+    return bars
+
+
+class TestWatchlistAndAtrConfig(unittest.TestCase):
+    def test_default_watchlist_and_override(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env_file = Path(td) / ".env"
+            env_file.write_text("WATCHLIST_SYMBOLS=btc, ETHUSDT, zec, BTCUSDT\n", encoding="utf-8")
+            with patch.dict("os.environ", {}, clear=False):
+                with patch.dict("os.environ", {"WATCHLIST_SYMBOLS": ""}):
+                    syms = config.get_watchlist_symbols(env_path=env_file)
+            self.assertEqual(syms, ["BTCUSDT", "ETHUSDT", "ZECUSDT"])
+
+    def test_atr_trailing_params_scaling_and_clamps(self) -> None:
+        # BTC (~0.6% 1h ATR) -> +1.80% / +0.36%
+        self.assertEqual(config.compute_atr_trailing_params(0.6), (1.8, 0.36))
+        # ETH (~0.8% 1h ATR) -> +2.40% / +0.48%
+        self.assertEqual(config.compute_atr_trailing_params(0.8), (2.4, 0.48))
+        # ZEC (~1.6% 1h ATR) -> +4.80% / +0.96%
+        self.assertEqual(config.compute_atr_trailing_params(1.6), (4.8, 0.96))
+        # Ultra calm -> floor 1.5% / 0.3%
+        self.assertEqual(config.compute_atr_trailing_params(0.2), (1.5, 0.3))
+        # Extreme vol -> ceiling 8.0% / 2.0%
+        self.assertEqual(config.compute_atr_trailing_params(4.0), (8.0, 2.0))
+        with self.assertRaises(ValueError):
+            config.compute_atr_trailing_params(0.0)
+
+
+class TestIndicatorsAndWatchlistScanner(unittest.TestCase):
+    def test_wilder_atr_adx_er_and_regime(self) -> None:
+        uptrend_closes = [100.0 + i * 0.8 for i in range(80)]
+        up_bars = _make_ohlc_bars(uptrend_closes, spread_pct=0.008, wick_mult=0.1)
+        atr = ssp.calc_wilder_atr(up_bars, period=14)
+        adx = ssp.calc_adx(up_bars, period=14)
+        er = ssp.calc_efficiency_ratio(uptrend_closes, period=20)
+        wick = ssp.calc_wick_ratio(up_bars, lookback=12)
+        trend_dir, ema20, ema50, spread = ssp.evaluate_timeframe_trend(up_bars)
+
+        self.assertIsNotNone(atr)
+        assert atr is not None
+        self.assertGreater(atr, 0.0)
+        self.assertIsNotNone(adx)
+        assert adx is not None
+        self.assertGreater(adx, 25.0)
+        self.assertEqual(er, 1.0)
+        self.assertIsNotNone(wick)
+        self.assertEqual(trend_dir, "BULL")
+        self.assertGreater(ema20, ema50)
+        self.assertGreater(spread, 0.0)
+        self.assertEqual(ssp.classify_market_regime("BULL", "BULL", adx, er), ("TREND_LONG", "LONG"))
+
+        downtrend_closes = [200.0 - i * 0.9 for i in range(80)]
+        down_bars = _make_ohlc_bars(downtrend_closes, spread_pct=0.008, wick_mult=0.1)
+        down_dir, _, _, _ = ssp.evaluate_timeframe_trend(down_bars)
+        self.assertEqual(down_dir, "BEAR")
+        self.assertEqual(ssp.classify_market_regime("BEAR", "BEAR", 32.0, 0.8), ("TREND_SHORT", "SHORT"))
+        self.assertEqual(ssp.classify_market_regime("BEAR", "BULL", 25.0, 0.4), ("PULLBACK_LONG", "LONG"))
+        self.assertEqual(ssp.classify_market_regime("BULL", "BEAR", 25.0, 0.4), ("PULLBACK_SHORT", "SHORT"))
+        self.assertEqual(ssp.classify_market_regime("NEUTRAL", "NEUTRAL", 12.0, 0.1), ("RANGE", "NEUTRAL"))
+
+    def test_scan_pool_runs_without_cmc_api_key(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "watchlist.sqlite3"
+            server_ms = 1_795_500_000_000
+
+            def _klines_rows(closes: list[float], step_ms: int) -> list[list[object]]:
+                rows = []
+                n = len(closes)
+                for i, c in enumerate(closes):
+                    close_ms = server_ms - (n - i) * step_ms
+                    open_ms = close_ms - step_ms + 1
+                    hi = c * 1.005
+                    lo = c * 0.995
+                    rows.append([open_ms, str(c), str(hi), str(lo), str(c), "100.0", close_ms, "1000.0", 5])
+                return rows
+
+            btc_up = [90000.0 + i * 200.0 for i in range(90)]
+            eth_down = [3500.0 - i * 10.0 for i in range(90)]
+            zec_flat = [40.0 + (0.2 if i % 2 == 0 else -0.2) for i in range(90)]
+
+            def fake_request_json(url: str, **kwargs: object) -> object:
+                if "coinmarketcap" in url:
+                    raise AssertionError("Watchlist scanner must NOT call CoinMarketCap API")
+                if url.endswith("/fapi/v1/time"):
+                    return {"serverTime": server_ms}
+                if url.endswith("/fapi/v1/exchangeInfo"):
+                    return {
+                        "symbols": [
+                            {"symbol": s, "status": "TRADING", "contractType": "PERPETUAL"}
+                            for s in ("BTCUSDT", "ETHUSDT", "ZECUSDT")
+                        ]
+                    }
+                if url.endswith("/fapi/v1/ticker/24hr"):
+                    return [
+                        {"symbol": "BTCUSDT", "lastPrice": "107800", "highPrice": "108000", "lowPrice": "105000", "priceChangePercent": "2.4", "quoteVolume": "15000000000"},
+                        {"symbol": "ETHUSDT", "lastPrice": "2610", "highPrice": "2700", "lowPrice": "2600", "priceChangePercent": "-3.1", "quoteVolume": "8000000000"},
+                        {"symbol": "ZECUSDT", "lastPrice": "40.0", "highPrice": "41.0", "lowPrice": "39.0", "priceChangePercent": "0.1", "quoteVolume": "150000000"},
+                    ]
+                if url.endswith("/fapi/v1/premiumIndex"):
+                    return [
+                        {"symbol": "BTCUSDT", "lastFundingRate": "0.0001"},
+                        {"symbol": "ETHUSDT", "lastFundingRate": "-0.00015"},
+                        {"symbol": "ZECUSDT", "lastFundingRate": "0.00005"},
+                    ]
+                if url.endswith("/fapi/v1/fundingInfo"):
+                    return [{"symbol": "ZECUSDT", "fundingIntervalHours": 4}]
+                if "/fapi/v1/openInterest?" in url:
+                    return {"openInterest": "10000"}
+                if "/fapi/v1/klines?" in url:
+                    qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+                    sym = qs["symbol"][0]
+                    iv = qs["interval"][0]
+                    step = {"15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}[iv]
+                    series = {"BTCUSDT": btc_up, "ETHUSDT": eth_down, "ZECUSDT": zec_flat}[sym]
+                    return _klines_rows(series, step)
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            with patch.object(ssp.HttpClient, "request_json", side_effect=fake_request_json), patch.object(
+                bc.http_client, "request_json", side_effect=fake_request_json
+            ):
+                records = ssp.scan_pool(database=db_path, symbols=["BTCUSDT", "ETHUSDT", "ZECUSDT"])
+
+            self.assertEqual([r["symbol"] for r in records], ["BTCUSDT", "ETHUSDT", "ZECUSDT"])
+            by_sym = {r["symbol"]: r for r in records}
+            self.assertEqual(by_sym["BTCUSDT"]["regime"], "TREND_LONG")
+            self.assertEqual(by_sym["ETHUSDT"]["regime"], "TREND_SHORT")
+            self.assertEqual(by_sym["ZECUSDT"]["regime"], "RANGE")
+            self.assertGreater(by_sym["BTCUSDT"]["atr_1h_pct"], 0)
+            self.assertGreater(by_sym["BTCUSDT"]["atr_activation_pct"], by_sym["BTCUSDT"]["atr_lock_pct"])
+
+
+class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_dir = Path(tempfile.mkdtemp(prefix="major_trend_test_"))
+        self.db_path = self.tmp_dir / "test.sqlite3"
+        self.notifier = an.ServerChanNotifier(sendkey="", dry_run=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_15m_long_breakout_and_short_breakdown(self) -> None:
+        now_t = 1_795_500_000
+        # Descending 15m line -> LONG breakout
+        desc_line = {
+            "id": "L_DESC",
+            "interval": "15",
+            "p1": 100000.0,
+            "t1": now_t - 7200,
+            "p2": 98000.0,
+            "t2": now_t - 3600,
+            "server_update_time": now_t - 600,
+        }
+        res_now = tve.calculate_log_resistance(100000.0, now_t - 7200, 98000.0, now_t - 3600, now_t)
+        res_prev = tve.calculate_log_resistance(100000.0, now_t - 7200, 98000.0, now_t - 3600, now_t - 900)
+        long_candle = {
+            "open_time": now_t,
+            "close_time": now_t + 899,
+            "close": res_now * 1.005,
+            "prev_candle": {"open_time": now_t - 900, "close_time": now_t - 1, "close": res_prev * 0.995},
+        }
+        long_res = tve.check_symbol_breakout("BTCUSDT", desc_line, candle=long_candle, direction="AUTO")
+        self.assertTrue(long_res["is_breakout"])
+        self.assertEqual(long_res["direction"], "LONG")
+
+        # Ascending 15m line -> SHORT breakdown
+        asc_line = {
+            "id": "L_ASC",
+            "interval": "15",
+            "p1": 3000.0,
+            "t1": now_t - 7200,
+            "p2": 3100.0,
+            "t2": now_t - 3600,
+            "server_update_time": now_t - 600,
+        }
+        sup_now = tve.calculate_log_resistance(3000.0, now_t - 7200, 3100.0, now_t - 3600, now_t)
+        sup_prev = tve.calculate_log_resistance(3000.0, now_t - 7200, 3100.0, now_t - 3600, now_t - 900)
+        short_candle = {
+            "open_time": now_t,
+            "close_time": now_t + 899,
+            "close": sup_now * 0.994,
+            "prev_candle": {"open_time": now_t - 900, "close_time": now_t - 1, "close": sup_prev * 1.003},
+        }
+        short_res = tve.check_symbol_breakout("ETHUSDT", asc_line, candle=short_candle, direction="AUTO")
+        self.assertTrue(short_res["is_breakout"])
+        self.assertEqual(short_res["direction"], "SHORT")
+        self.assertGreater(short_res["pct"], 0.0)
+
+    def test_1h_trendline_priority_over_15m_fallback_and_short_stop_loss(self) -> None:
+        now_t = 1_795_500_000
+        line_15m = {"id": "L15", "interval": "15", "p1": 3000.0, "t1": now_t - 7200, "p2": 3100.0, "t2": now_t - 3600, "server_update_time": now_t - 60}
+        line_1h = {"id": "L60", "interval": "60", "p1": 3200.0, "t1": now_t - 14400, "p2": 3150.0, "t2": now_t - 3600, "server_update_time": now_t - 120}
+
+        picked = bpc.select_best_position_trendline([line_15m, line_1h], current_time=now_t, side="SHORT")
+        self.assertIsNotNone(picked)
+        assert picked is not None
+        self.assertEqual(picked["id"], "L60")
+
+        # Fallback to 15m when no 1h line exists
+        fallback = bpc.select_best_position_trendline([line_15m], current_time=now_t, side="SHORT")
+        self.assertIsNotNone(fallback)
+        assert fallback is not None
+        self.assertEqual(fallback["id"], "L15")
+
+        # Feature 3 triggers SHORT stop loss when 1h close > 1h resistance line
+        pos_store = tad.PositionStore(self.db_path)
+        pos_store.add_position("ETHUSDT", 3100.0, amount=2.0, side="SHORT", trendline=line_1h)
+        bucket_1h = (now_t // 3600) * 3600
+        candle_open = bucket_1h - 3600
+        res_1h = tve.calculate_log_resistance(3200.0, now_t - 14400, 3150.0, now_t - 3600, candle_open)
+        candle_1h = {
+            "open_time": candle_open,
+            "close_time": bucket_1h - 1,
+            "close": res_1h * 1.01,
+        }
+        with patch.object(arc, "get_closed_15m_candle", return_value=candle_1h), patch.object(
+            self.notifier, "send_alert", return_value=True
+        ) as mock_send:
+            alerts = arc.check_feature_3_stop_loss(
+                self.notifier, pos_store, current_bucket=bucket_1h
+            )
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["side"], "SHORT")
+        self.assertIn("平空止损", mock_send.call_args[0][0])
+
+    def test_hedge_mode_coexistence_and_atr_dynamic_trailing_long_short(self) -> None:
+        pos_store = tad.PositionStore(self.db_path)
+        # Simultaneous LONG and SHORT on BTCUSDT
+        pos_store.add_position(
+            "BTCUSDT", 100000.0, amount=0.1, side="LONG",
+            entry_atr_1h=600.0, entry_atr_1h_pct=0.6,
+            trailing_activation_pct=1.8, trailing_lock_pct=0.36, trailing_mode="ATR",
+        )
+        pos_store.add_position(
+            "BTCUSDT", 100000.0, amount=0.1, side="SHORT",
+            entry_atr_1h=600.0, entry_atr_1h_pct=0.6,
+            trailing_activation_pct=1.8, trailing_lock_pct=0.36, trailing_mode="ATR",
+        )
+        self.assertEqual(len(pos_store.get_open_positions()), 2)
+
+        # Price rallies +2.0% -> LONG activates (+1.8% threshold), locks at 100360; SHORT does NOT activate
+        with patch.object(self.notifier, "send_alert", return_value=True):
+            ev1 = arc.check_feature_4_trailing_stops(
+                self.notifier, pos_store, price_cache={"BTCUSDT": 102000.0}
+            )
+        self.assertEqual(len(ev1), 1)
+        self.assertEqual(ev1[0]["type"], "TRAILING_ACTIVATED")
+        self.assertEqual(ev1[0]["pos"]["side"], "LONG")
+        self.assertAlmostEqual(ev1[0]["pos"]["trailing_stop_price"], 100360.0, places=2)
+
+        # Price drops to 98000 (-2.0% from 100k): LONG hits lock exit (<= 100360), SHORT activates (<= 98200) and locks at 99640
+        with patch.object(self.notifier, "send_alert", return_value=True):
+            ev2 = arc.check_feature_4_trailing_stops(
+                self.notifier, pos_store, price_cache={"BTCUSDT": 98000.0}
+            )
+        types_sides = {(e["type"], e["pos"]["side"]) for e in ev2}
+        self.assertIn(("PROFIT_LOCK_EXIT", "LONG"), types_sides)
+        self.assertIn(("TRAILING_ACTIVATED", "SHORT"), types_sides)
+
+        # Price bounces to 99700 (>= 99640) -> SHORT hits profit lock exit!
+        with patch.object(self.notifier, "send_alert", return_value=True):
+            ev3 = arc.check_feature_4_trailing_stops(
+                self.notifier, pos_store, price_cache={"BTCUSDT": 99700.0}
+            )
+        self.assertEqual(len(ev3), 1)
+        self.assertEqual(ev3[0]["type"], "PROFIT_LOCK_EXIT")
+        self.assertEqual(ev3[0]["pos"]["side"], "SHORT")
+        self.assertAlmostEqual(ev3[0]["pos"]["realized_pnl_pct"], 0.3, places=2)
+
+    def test_daemon_dual_bucket_separates_15m_entry_from_1h_risk(self) -> None:
+        cfg = {
+            "database_path": str(self.db_path),
+            "watchlist_symbols": ["BTCUSDT", "ETHUSDT", "ZECUSDT"],
+            "tradingview_layout_id": "ig0LuDL8",
+            "atr_cfg": config.get_atr_trailing_config(),
+        }
+        daemon = tad.TradeAlertDaemon(cfg, dry_run=True)
+        # Timestamp at 12:15:20 (inside 15m bucket, NOT at 1h start -> actually 1h bucket is 12:00:00,
+        # so first tick runs 1h bucket once; then at 12:30:20 ONLY 15m bucket runs, NOT 1h!)
+        t_12_15 = 1_795_500_000 - (1_795_500_000 % 3600) + 920  # HH:15:20
+        t_12_30 = t_12_15 + 900  # HH:30:20
+        with patch.object(tad, "check_feature_1_resonance", return_value=[]), patch.object(
+            tad, "check_feature_2_breakout", return_value=[]
+        ) as mock_f2, patch.object(
+            tad, "check_feature_3_stop_loss", return_value=[]
+        ) as mock_f3, patch.object(
+            tad, "check_feature_4_trailing_stops", return_value=[]
+        ):
+            daemon.run_iteration(now=t_12_15)
+            self.assertEqual(mock_f2.call_count, 1)
+            self.assertEqual(mock_f3.call_count, 1)
+
+            daemon.run_iteration(now=t_12_30)
+            self.assertEqual(mock_f2.call_count, 2)
+            self.assertEqual(mock_f3.call_count, 1)  # 1h risk did NOT re-run at :30!
+
+    def test_binance_sync_includes_short_and_locks_atr(self) -> None:
+        client = MagicMock(spec=bc.BinanceFuturesClient)
+        client.is_configured.return_value = True
+        client.get_active_positions.return_value = [
+            {
+                "symbol": "ETHUSDT",
+                "side": "SHORT",
+                "amount": 1.5,
+                "signed_amount": -1.5,
+                "entry_price": 3200.0,
+                "mark_price": 3180.0,
+                "unrealized_pnl": 30.0,
+                "leverage": 5,
+                "position_side": "SHORT",
+            }
+        ]
+        pos_store = tad.PositionStore(self.db_path)
+        res = bpc.sync_binance_positions(
+            client,
+            pos_store,
+            load_drawings=lambda _lid: {},
+            atr_fetcher=lambda _sym: (25.6, 0.8),
+        )
+        self.assertTrue(res["synced"])
+        client.get_active_positions.assert_called_once_with(include_short=True)
+        positions = pos_store.get_open_positions()
+        self.assertEqual(len(positions), 1)
+        self.assertEqual(positions[0]["side"], "SHORT")
+        self.assertEqual(positions[0]["entry_atr_1h_pct"], 0.8)
+        self.assertEqual(positions[0]["trailing_activation_pct"], 2.4)
+        self.assertEqual(positions[0]["trailing_lock_pct"], 0.48)
+
+        # Verify trade_enrichment marks SHORT as risk_monitored=True with ATR metadata
+        enriched = te.merge_active_positions(client.get_active_positions.return_value, positions)
+        self.assertEqual(len(enriched), 1)
+        self.assertTrue(enriched[0]["risk_monitored"])
+        self.assertEqual(enriched[0]["trailing_activation_pct"], 2.4)
+        self.assertEqual(enriched[0]["trailing_lock_pct"], 0.48)
+
+
+class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
+    def test_v4_html_shells_and_js_runtime_in_node(self) -> None:
+        index_html = (ROOT_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        account_html = (ROOT_DIR / "web" / "account.html").read_text(encoding="utf-8")
+        playbook_html = (ROOT_DIR / "web" / "playbook.html").read_text(encoding="utf-8")
+
+        self.assertIn("主流趋势双向风控系统", index_html)
+        self.assertIn("watchlist-cockpit-grid", index_html)
+        self.assertIn("ATR 移动保本", account_html)
+        self.assertIn("1h 破线止损", account_html)
+        self.assertIn("history-attribution-strip", account_html)
+        self.assertIn("3.0×ATR", playbook_html)
+
+        node_script = r"""
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+
+const webDir = process.argv[1];
+const makeEl = () => ({
+  value: '',
+  textContent: '',
+  innerHTML: '',
+  title: '',
+  className: '',
+  hidden: false,
+  style: {},
+  classList: {
+    _set: new Set(),
+    add(...xs) { xs.forEach(x => this._set.add(x)); },
+    remove(...xs) { xs.forEach(x => this._set.delete(x)); },
+    toggle(x, force) { if (force === undefined) { this._set.has(x) ? this._set.delete(x) : this._set.add(x); } else if (force) { this._set.add(x); } else { this._set.delete(x); } },
+    contains(x) { return this._set.has(x); },
+  },
+  querySelector() { return null; },
+  querySelectorAll() { return []; },
+  setAttribute() {},
+  getAttribute() { return ''; },
+});
+
+const elMap = new Map();
+const getEl = (id) => {
+  if (!elMap.has(id)) elMap.set(id, makeEl());
+  return elMap.get(id);
+};
+
+const sandbox = {
+  window: {},
+  document: { getElementById: getEl, createDocumentFragment: () => ({ appendChild() {} }) },
+  console,
+  setTimeout,
+  clearTimeout,
+  Intl,
+  Number,
+  Math,
+  Date,
+  Map,
+  Set,
+  WeakMap,
+  Object,
+  Array,
+  String,
+  Boolean,
+  JSON,
+  encodeURIComponent,
+};
+sandbox.window = sandbox;
+sandbox.global = sandbox;
+vm.createContext(sandbox);
+
+for (const f of ['common.js', 'candidates-render.js', 'account-tables.js']) {
+  vm.runInContext(fs.readFileSync(path.join(webDir, f), 'utf8'), sandbox, { filename: f });
+}
+sandbox.SecondLegCommon.setTvLayoutId('ig0LuDL8');
+
+// 1. Test candidates-render.js cockpit & filtering
+const R = sandbox.SecondLegCandidatesRender;
+const sample = [
+  {
+    symbol: 'BTCUSDT', price: 100000, high_24h: 101000, low_24h: 98000, price_chg_24h: 2.1,
+    volume_24h_usd: 15e9, open_interest_usd: 8e9, funding_interval_hours: 8, funding_rate_pct: 0.01, funding_rate_4h_pct: 0.005,
+    trend_15m: 'BULL', trend_1h: 'BULL', trend_4h: 'BULL', trend_1d: 'BULL',
+    atr_1h_pct: 0.6, atr_activation_pct: 1.8, atr_lock_pct: 0.36, adx_1h: 28.4, er_1h: 0.55, smoothness_score: 76,
+    regime: 'TREND_LONG', regime_duration_hours: 4, regime_entry_time: '12-05 18:00',
+  },
+  {
+    symbol: 'ETHUSDT', price: 3200, high_24h: 3300, low_24h: 3150, price_chg_24h: -1.8,
+    volume_24h_usd: 8e9, open_interest_usd: 4e9, funding_interval_hours: 8, funding_rate_pct: -0.01, funding_rate_4h_pct: -0.005,
+    trend_15m: 'BEAR', trend_1h: 'BEAR', trend_4h: 'BEAR', trend_1d: 'NEUTRAL',
+    atr_1h_pct: 0.8, atr_activation_pct: 2.4, atr_lock_pct: 0.48, adx_1h: 24.1, er_1h: 0.48, smoothness_score: 68,
+    regime: 'TREND_SHORT', regime_duration_hours: 2, regime_entry_time: '12-05 20:00',
+  },
+  {
+    symbol: 'ZECUSDT', price: 42.5, high_24h: 44.0, low_24h: 41.0, price_chg_24h: 0.3,
+    volume_24h_usd: 1.8e8, open_interest_usd: 9e7, funding_interval_hours: 4, funding_rate_pct: 0.004, funding_rate_4h_pct: 0.004,
+    trend_15m: 'NEUTRAL', trend_1h: 'NEUTRAL', trend_4h: 'NEUTRAL', trend_1d: 'NEUTRAL',
+    atr_1h_pct: 1.6, atr_activation_pct: 4.8, atr_lock_pct: 0.96, adx_1h: 13.0, er_1h: 0.14, smoothness_score: 25,
+    regime: 'RANGE', regime_duration_hours: 9, regime_entry_time: '12-05 13:00',
+  },
+];
+sample.forEach(c => R.classifyCandidate(c));
+assert.strictEqual(sample[0].is_trend_long, true);
+assert.strictEqual(sample[1].is_trend_short, true);
+assert.strictEqual(sample[2].is_range, true);
+
+const cockpitEl = makeEl();
+R.renderCockpitCards(cockpitEl, sample);
+assert.ok(cockpitEl.innerHTML.includes('BTC'));
+assert.ok(cockpitEl.innerHTML.includes('+1.80% → +0.36%'));
+assert.ok(cockpitEl.innerHTML.includes('TV 1h'));
+assert.strictEqual(R.matchesCandidateFilter(sample[1], { currentZone: 'trend_short', searchQuery: '' }), true);
+assert.strictEqual(R.matchesCandidateFilter(sample[2], { currentZone: 'all', onlyFreshResonance: true, searchQuery: '' }), false);
+
+// 2. Test account-tables.js bidirectional SHORT monitoring & dynamic ATR progress bar + attribution
+const T = sandbox.SecondLegAccountTables;
+const positions = [
+  {
+    symbol: 'ETHUSDT', side: 'SHORT', risk_monitored: true,
+    entry_price: 3200, mark_price: 3140, lowest_price: 3136, amount: 2, notional: 6280, leverage: 5,
+    unrealized_pnl: 120, pnl_pct: 1.88, roe_pct: 9.4, liquidation_price: 3800,
+    entry_atr_1h_pct: 0.8, trailing_activation_pct: 2.4, trailing_lock_pct: 0.48,
+    trailing_stop_triggered: false, stop_loss_notified: false,
+    trendline_id: 'L60', trendline_label: 'TL#L60', trendline: { id: 'L60', interval: '60' },
+  },
+];
+T.renderActivePositions(positions, getEl);
+assert.strictEqual(getEl('short-position-warning').classList.contains('hidden'), true);
+const posHtml = getEl('active-positions-tbody').innerHTML;
+assert.ok(posHtml.includes('+2.0% / +2.4%'), 'Expected dynamic SHORT ATR progress bar (+2.0% / +2.4%), got: ' + posHtml);
+assert.ok(posHtml.includes('1h 巡检中'), 'Expected 1h monitoring badge');
+
+const accountData = {
+  trade_history: [
+    { symbol: 'BTCUSDT', side: 'LONG', net_pnl: 250, pnl_pct: 2.5, outcome: 'WIN', closed_ts: 200, closed_at: '2026-12-05 12:00' },
+    { symbol: 'ETHUSDT', side: 'SHORT', net_pnl: 180, pnl_pct: 1.9, outcome: 'WIN', closed_ts: 100, closed_at: '2026-12-05 10:00' },
+  ],
+};
+T.renderHistoryTable(accountData, { column: 'closed_ts', asc: false }, 1, { getEl });
+const attrHtml = getEl('history-attribution-strip').innerHTML;
+assert.ok(attrHtml.includes('LONG') && attrHtml.includes('SHORT'));
+assert.ok(attrHtml.includes('BTC') && attrHtml.includes('ETH'));
+console.log('NODE_VM_OK');
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script, str(ROOT_DIR / "web")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"Node VM check failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+        self.assertIn("NODE_VM_OK", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

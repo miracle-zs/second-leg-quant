@@ -29,7 +29,13 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from binance_client import BINANCE_FUTURES_BASE_URL  # noqa: E402
-from config import DEFAULT_TV_LAYOUT_ID, HIGH_TURNOVER_THRESHOLD, get_env_setting  # noqa: E402
+from config import (  # noqa: E402
+    DEFAULT_TV_LAYOUT_ID,
+    HIGH_TURNOVER_THRESHOLD,
+    get_atr_trailing_config,
+    get_env_setting,
+    get_watchlist_symbols,
+)
 import db_store  # noqa: E402
 import http_client  # noqa: E402
 
@@ -752,6 +758,10 @@ def create_handler(
                 body = json.dumps(
                     {
                         "tradingview_layout_id": layout_id,
+                        "watchlist_symbols": get_watchlist_symbols(),
+                        "atr_config": get_atr_trailing_config(),
+                        "entry_interval": "15m",
+                        "risk_interval": "1h",
                         "high_turnover_threshold": HIGH_TURNOVER_THRESHOLD,
                         "chinese_tv_map": CHINESE_TV_MAP,
                     },

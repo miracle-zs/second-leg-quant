@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <title>突破追多与移动保本系统 — 账户数据分析</title>
+  <title>主流趋势双向风控系统 — 账户数据分析</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Crect width='16' height='16' rx='3' fill='%230e131b'/%3E%3Cpath d='M1.5 3.5L14.5 11.5' stroke='%23f0b429' stroke-width='1.4' stroke-dasharray='2 2'/%3E%3Cpath d='M2 12.5L6 8.5L9.2 10.2L14 3.5' stroke='%23f1f5f9' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='10.8' cy='8' r='2' fill='%23f0b429'/%3E%3C/svg%3E">
   <link rel="preload" as="fetch" crossorigin="anonymous" href="api/config">
   <link rel="stylesheet" href="static/tailwind.css">
@@ -27,7 +27,7 @@
             <path d="M2 12.5L6 8.5L9.2 10.2L14 3.5" stroke="#f1f5f9" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
             <circle cx="10.8" cy="8" r="2" fill="#f0b429"/>
           </svg>
-          <h1 class="text-base sm:text-xl font-bold tracking-[-0.025em] text-[#f1f5f9]">突破追多与移动保本系统</h1>
+          <h1 class="text-base sm:text-xl font-bold tracking-[-0.025em] text-[#f1f5f9]">主流趋势双向风控系统</h1>
         </div>
 
         <div class="hidden xl:block h-4 w-px bg-[#222b38]" aria-hidden="true"></div>
@@ -46,9 +46,9 @@
 
       <div class="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
         <nav aria-label="全系统核心视图导航" class="inline-flex items-center border border-[#283446] rounded-[4px] divide-x divide-[#283446] overflow-hidden bg-[#0b0e13]">
-          <a href="index.html" class="px-2.5 sm:px-3 py-1 text-xs font-medium text-[#9fb0c5] hover:text-[#f1f5f9] hover:bg-[#151c27] transition-colors">策略监控看板</a>
+          <a href="index.html" class="px-2.5 sm:px-3 py-1 text-xs font-medium text-[#9fb0c5] hover:text-[#f1f5f9] hover:bg-[#151c27] transition-colors">策略驾驶舱</a>
           <a href="account.html" aria-current="page" class="px-2.5 sm:px-3 py-1 text-xs font-semibold bg-[#192231] text-[#f1f5f9] transition-colors">账户数据分析</a>
-          <a href="playbook.html" class="px-2.5 sm:px-3 py-1 text-xs font-medium text-[#9fb0c5] hover:text-[#f1f5f9] hover:bg-[#151c27] transition-colors">二段爆发战法</a>
+          <a href="playbook.html" class="px-2.5 sm:px-3 py-1 text-xs font-medium text-[#9fb0c5] hover:text-[#f1f5f9] hover:bg-[#151c27] transition-colors">双向趋势战法</a>
         </nav>
 
         <div class="flex items-center gap-1.5">
@@ -258,7 +258,7 @@
           </div>
 
           <div id="short-position-warning" class="hidden mx-4 mb-2.5 px-3 py-2 rounded-[4px] bg-[#f0b429]/10 border border-[#f0b429]/30 text-xs text-[#f5c451]">
-            检测到未受自动风控覆盖的仓位：仅多头仓位纳入 15m 破线止损与移动保本风控，请手动管理止损。
+            检测到未受自动风控覆盖的仓位，请手动核对 1h 防守线与移动保本状态。
           </div>
 
           <div id="active-positions-table-wrap" tabindex="0" role="region" aria-label="在途持仓明细数据表格滚动区" class="overflow-x-auto max-h-[65vh] custom-scrollbar border-t border-[#222b38]">
@@ -271,8 +271,8 @@
                   <th scope="col" class="px-3.5 py-2 font-medium text-right">标记现价</th>
                   <th scope="col" class="px-3.5 py-2 font-medium text-right">未实现盈亏</th>
                   <th scope="col" class="px-3.5 py-2 font-medium text-right">强平估值</th>
-                  <th scope="col" class="px-3.5 py-2 font-medium">移动保本锁利</th>
-                  <th scope="col" class="px-3.5 py-2 font-medium">15m 破线止损</th>
+                  <th scope="col" class="px-3.5 py-2 font-medium">ATR 移动保本</th>
+                  <th scope="col" class="px-3.5 py-2 font-medium">1h 破线止损</th>
                   <th scope="col" class="px-3.5 py-2 font-medium">关联画线</th>
                 </tr>
               </thead>
@@ -317,6 +317,8 @@
                 class="px-2.5 py-1 rounded-[4px] bg-[#151c27] hover:bg-[#1d2736] text-[#9fb0c5] hover:text-[#f1f5f9] border border-[#283446] hover:border-[#3b4d66] transition-colors">重置</button>
             </div>
           </div>
+
+          <div id="history-attribution-strip" hidden class="flex flex-wrap items-center gap-2 px-4 py-2 bg-[#0e131b] border-b border-[#222b38] text-[11px] font-mono tabular-nums"></div>
 
           <div id="history-table-wrap" tabindex="0" role="region" aria-label="历史开平仓流水数据表格滚动区" class="overflow-x-auto max-h-[65vh] custom-scrollbar">
             <table id="trade-history-table" class="w-full text-left border-collapse min-w-[860px]">

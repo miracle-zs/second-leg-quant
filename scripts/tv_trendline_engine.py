@@ -457,22 +457,24 @@ def _is_recent_ts(ts_val: object, now_ts: float, max_age_sec: float) -> bool:
     return (now_ts - val) <= max_age_sec
 
 
-def is_valid_15m_trendline(
+def is_valid_trendline(
     line: dict[str, Any],
+    *,
+    allowed_intervals: tuple[str, ...],
     current_time: Optional[float] = None,
     max_age_hours: float = 72.0,
 ) -> bool:
     """
-    Validates canonical trendline dict:
-    1. Interval MUST explicitly be '15' or '15M'.
-    2. Anchor recency (t2 / max(t1, t2)) MUST exist and be within max_age_hours (default 72h),
+    Validates canonical trendline dict against allowed TV interval strings and recency:
+    1. Interval MUST match one of `allowed_intervals` (case-insensitive).
+    2. Anchor recency (t2 / max(t1, t2)) MUST exist and be within max_age_hours,
        and if server_update_time is present it MUST also be within max_age_hours.
     """
     if not isinstance(line, dict):
         return False
 
     iv = str(line.get("interval") or "").strip().upper()
-    if iv not in ("15", "15M"):
+    if iv not in allowed_intervals:
         return False
 
     now_ts = current_time if current_time is not None else time.time()
@@ -496,6 +498,60 @@ def is_valid_15m_trendline(
             anchor_ts = t_val
 
     return _is_recent_ts(anchor_ts, now_ts, max_age_sec)
+
+
+def is_valid_15m_trendline(
+    line: dict[str, Any],
+    current_time: Optional[float] = None,
+    max_age_hours: float = 72.0,
+) -> bool:
+    """Validate 15m TradingView entry trendline (interval '15'/'15M', within 72h)."""
+    return is_valid_trendline(
+        line,
+        allowed_intervals=("15", "15M"),
+        current_time=current_time,
+        max_age_hours=max_age_hours,
+    )
+
+
+def is_valid_1h_trendline(
+    line: dict[str, Any],
+    current_time: Optional[float] = None,
+    max_age_hours: float = 168.0,
+) -> bool:
+    """Validate 1h TradingView risk-control trendline (interval '60'/'60M'/'1H', within 7d)."""
+    return is_valid_trendline(
+        line,
+        allowed_intervals=("60", "60M", "1H"),
+        current_time=current_time,
+        max_age_hours=max_age_hours,
+    )
+
+
+def get_trendline_interval_label(line: dict[str, Any]) -> str:
+    """Normalize a trendline's interval field into a readable label ('1h', '15m', or raw)."""
+    iv = str(line.get("interval") or "").strip().upper()
+    if iv in ("60", "60M", "1H"):
+        return "1h"
+    if iv in ("15", "15M"):
+        return "15m"
+    return iv.lower() if iv else "unknown"
+
+
+def get_trendline_slope_direction(line: dict[str, Any]) -> str:
+    """Return 'DESCENDING', 'ASCENDING', or 'HORIZONTAL' based on canonical (p1, t1) -> (p2, t2)."""
+    p1 = float(line["p1"])
+    p2 = float(line["p2"])
+    t1 = int(line["t1"])
+    t2 = int(line["t2"])
+    if t1 == t2:
+        raise ValueError(f"Degenerate vertical trendline: t1 == t2 == {t1}")
+    prod = (p2 - p1) * (t2 - t1)
+    if prod < 0:
+        return "DESCENDING"
+    if prod > 0:
+        return "ASCENDING"
+    return "HORIZONTAL"
 
 
 def calculate_log_resistance(
@@ -535,11 +591,14 @@ def check_symbol_breakout(
     target_time: int | float | None = None,
     at_close: bool = False,
     prev_candle: dict[str, Any] | None = None,
+    direction: str = "AUTO",
 ) -> dict[str, Any]:
     """
-    Evaluates strict logarithmic trendline crossover breakout:
-    - prev_candle close <= prev log resistance AND current candle close > current log resistance.
-    - Filters out runaway / extreme-decay lines (close > res_price * 1.25 or out-of-bounds exponent).
+    Evaluates strict logarithmic trendline crossover breakout for both LONG and SHORT:
+    - LONG (descending resistance): prev_close <= prev_res AND close > res_price.
+    - SHORT (ascending support): prev_close >= prev_res AND close < res_price.
+    - AUTO: descending -> LONG, ascending -> SHORT, horizontal -> checks both directions.
+    - Filters out runaway / extreme-decay lines (>25% past line or out-of-bounds exponent).
     Requires canonical flat trendline ('id', 'p1', 't1', 'p2', 't2') and 'prev_candle'.
     """
     clean_sym = clean_symbol(symbol)
@@ -554,6 +613,21 @@ def check_symbol_breakout(
 
     if p1 <= 0 or p2 <= 0 or t1 == t2:
         raise ValueError(f"Invalid trendline anchor geometry: p1={p1}, t1={t1}, p2={p2}, t2={t2}")
+
+    req_dir = str(direction or "AUTO").strip().upper()
+    if req_dir not in ("AUTO", "LONG", "SHORT"):
+        raise ValueError(f"Unsupported breakout direction: {direction!r}")
+
+    if req_dir == "AUTO":
+        slope_prod = (p2 - p1) * (t2 - t1)
+        if slope_prod < 0:
+            eval_mode = "LONG"
+        elif slope_prod > 0:
+            eval_mode = "SHORT"
+        else:
+            eval_mode = "BOTH"
+    else:
+        eval_mode = req_dir
 
     if candle is None:
         candle = get_closed_15m_candle(clean_sym, interval="15m")
@@ -585,29 +659,61 @@ def check_symbol_breakout(
         return math.log(p1) + ((target_ts - t1) / (t2 - t1)) * math.log(p2 / p1)
 
     prev_res: Optional[float] = None
+    signal_direction = eval_mode if eval_mode in ("LONG", "SHORT") else "LONG"
     try:
         res_price = calculate_log_resistance(p1=p1, t1=t1, p2=p2, t2=t2, target_t=eval_t)
     except ValueError:
         is_breakout = False
         is_crossover = False
-        is_runaway = _log_projection(eval_t) < -50.0
+        proj_val = _log_projection(eval_t)
+        is_runaway = proj_val < -50.0 if eval_mode != "SHORT" else proj_val > 50.0
         res_price = 0.0
         pct = 0.0
     else:
         try:
             prev_res = calculate_log_resistance(p1=p1, t1=t1, p2=p2, t2=t2, target_t=prev_t)
         except ValueError:
-            is_crossover = _log_projection(prev_t) > 50.0 and close_price > res_price
+            prev_proj = _log_projection(prev_t)
+            long_cross = prev_proj > 50.0 and close_price > res_price
+            short_cross = prev_proj < -50.0 and close_price < res_price
         else:
-            is_crossover = prev_close <= prev_res and close_price > res_price
-        is_runaway = close_price > res_price * 1.25
+            long_cross = prev_close <= prev_res and close_price > res_price
+            short_cross = prev_close >= prev_res and close_price < res_price
+
+        if eval_mode == "LONG":
+            signal_direction = "LONG"
+            is_crossover = long_cross
+            is_runaway = close_price > res_price * 1.25
+            pct = round(((close_price - res_price) / res_price) * 100.0, 4)
+        elif eval_mode == "SHORT":
+            signal_direction = "SHORT"
+            is_crossover = short_cross
+            is_runaway = close_price < res_price * 0.75
+            pct = round(((res_price - close_price) / res_price) * 100.0, 4)
+        else:
+            if long_cross:
+                signal_direction = "LONG"
+                is_crossover = True
+                is_runaway = close_price > res_price * 1.25
+                pct = round(((close_price - res_price) / res_price) * 100.0, 4)
+            elif short_cross:
+                signal_direction = "SHORT"
+                is_crossover = True
+                is_runaway = close_price < res_price * 0.75
+                pct = round(((res_price - close_price) / res_price) * 100.0, 4)
+            else:
+                signal_direction = "LONG" if close_price >= res_price else "SHORT"
+                is_crossover = False
+                is_runaway = (close_price > res_price * 1.25) or (close_price < res_price * 0.75)
+                pct = round(((close_price - res_price) / res_price) * 100.0, 4)
+
         is_breakout = is_crossover and not is_runaway
-        pct = round(((close_price - res_price) / res_price) * 100.0, 4)
 
     return {
         "is_breakout": is_breakout,
         "is_crossover": is_crossover,
         "is_runaway": is_runaway,
+        "direction": signal_direction,
         "close_price": close_price,
         "res_price": res_price,
         "prev_close": prev_close,

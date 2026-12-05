@@ -1,21 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-“突破追多与移动保本系统”实盘风控与信号预警守护进程 (Trade Alert & Risk Management Daemon)
+“主流趋势双向风控系统”实盘风控与信号预警守护进程 (Trade Alert & Risk Management Daemon)
 ==============================================================================
-核心风控四重闭环架构:
-1. Feature 1 (新共振标的提醒):
-   监控 SQLite 候选池快照 (`candidate_snapshot`)，比对 SQLite 共振状态 (`resonance_state`)，
-   当新币种进入共振区，触发 Server酱 微信提醒，指引在 TradingView 绘制 15m 下行趋势线。
-2. Feature 2 (15m 突破开多提醒):
-   调用 tv_trendline_engine 读取 TV 云端画线，
-   对已有画线的共振标的，于每个 15m K 线收盘后校验是否实体突破对数阻力线。
-3. Feature 3 (持仓破线无条件止损):
-   针对 SQLite `open_positions` 中的开仓持仓，
-   若 15m 收盘价跌破对应趋势线支撑，立即发出最高级别紧急平多止损通知。
-4. Feature 4 (持仓动态移动止盈保护):
-   针对开仓持仓，批量实时追踪币安最新成交价。
-   当价格涨幅达到 +6% 时自动上移止损至 +1%，回踩触线发出止盈离场通知。
+核心三层节拍四重风控闭环架构:
+1. Feature 1 (核心标的趋势状态切换提醒 · 1h / 快照更新触发):
+   监控 SQLite 核心白名单快照 (`candidate_snapshot`)，当 BTC/ETH/ZEC 切入流畅多/空或回踩蓄势状态，
+   触发 Server酱 微信提醒，指引在 TradingView 绘制 15m 顺势对数趋势线。
+2. Feature 2 (15m 多空双向突破入场提醒 · 每 15m 收盘+10s):
+   读取 TV 云端 15m 画线，下降线被 15m 收盘突破 → 开多提醒；上升线被 15m 收盘跌破 → 开空提醒。
+3. Feature 3 (1h 持仓破线双向止损 · 每 1h 整点收盘+10s):
+   对 LONG 与 SHORT 全部活跃持仓，优先匹配 1h 防守趋势线（未补画时回退 15m 线），
+   在 1h 收盘跌破（多单）/ 上穿（空单）趋势线时发出最高级别止损警报。
+4. Feature 4 (1h ATR 动态移动保本锁利 · 每 10s 实时巡检):
+   按每笔持仓入场时锁定的 1h ATR(14)% 自动计算激活门槛与保本安全线，多空对称追踪并触线预警。
 ==============================================================================
 """
 
@@ -61,9 +59,12 @@ from config import (  # noqa: E402
     DEFAULT_TV_LAYOUT_ID,
     RUNS_DIR,
     clean_symbol,
+    get_atr_trailing_config,
     get_beijing_time_str,
     get_env_setting,
+    get_watchlist_symbols,
     normalize_futures_symbol,
+    normalize_position_side,
     open_sqlite_connection,
     resolve_database_path,
 )
@@ -128,13 +129,14 @@ def load_config(env_path: Optional[Path] = None) -> dict[str, Any]:
     优先级：OS 环境变量 > .env 文件 > 内置默认值。
     """
     target_env = Path(env_path) if env_path is not None else DEFAULT_ENV_PATH
+    atr_cfg = get_atr_trailing_config(env_path=target_env)
     return {
+        "watchlist_symbols": get_watchlist_symbols(env_path=target_env),
         "serverchan_sendkey": get_env_setting("SERVERCHAN_SENDKEY", "", env_path=target_env),
         "binance_api_key": get_env_setting("BINANCE_API_KEY", "", env_path=target_env),
         "binance_api_secret": get_env_setting("BINANCE_API_SECRET", "", env_path=target_env),
         "tradingview_layout_id": get_env_setting("TRADINGVIEW_LAYOUT_ID", DEFAULT_TV_LAYOUT_ID, env_path=target_env),
-        "trailing_activation_pct": float(get_env_setting("TRAILING_ACTIVATION_PCT", "6.0", env_path=target_env)),
-        "trailing_lock_pct": float(get_env_setting("TRAILING_LOCK_PCT", "1.0", env_path=target_env)),
+        "atr_cfg": atr_cfg,
         "database_path": resolve_database_path(env_path=target_env) or DEFAULT_DB_PATH,
     }
 
@@ -174,7 +176,7 @@ class _SqliteStore:
 
 
 class PositionStore(_SqliteStore):
-    """基于 db_store.py 管理 open_positions 与只追加 position_history。"""
+    """基于 db_store.py 管理多空双向 open_positions（按 (symbol, side) 隔离）与只追加 position_history。"""
 
     def __init__(self, database: Path):
         super().__init__(database)
@@ -224,23 +226,27 @@ class PositionStore(_SqliteStore):
         trendline: Optional[dict] = None,
         notes: str = "",
         *,
+        side: str = "LONG",
         save: bool = True,
         **kwargs: Any,
     ) -> dict:
         entry_val = float(entry_price)
         if not math.isfinite(entry_val) or entry_val <= 0:
             raise ValueError(f"entry_price must be positive for {symbol}: {entry_price}")
+        norm_side = normalize_position_side(side)
 
         with self.transaction():
             sym = normalize_futures_symbol(symbol)
             for p in self.get_open_positions():
-                if p["symbol"] == sym:
+                if p["symbol"] == sym and normalize_position_side(p.get("side")) == norm_side:
                     old_entry = float(p["entry_price"])
                     entry_changed = not math.isclose(old_entry, entry_val, rel_tol=1e-9, abs_tol=1e-12)
-                    logger.info(f"仓位 {sym} 已存在，正在更新开仓价 {entry_val}...")
+                    logger.info(f"仓位 {sym} [{norm_side}] 已存在，正在更新开仓价 {entry_val}...")
                     p["entry_price"] = entry_val
+                    p["side"] = norm_side
                     if entry_changed:
                         p["highest_price"] = entry_val
+                        p["lowest_price"] = entry_val
                         p["trailing_stop_triggered"] = False
                         p["trailing_stop_price"] = None
                         p["profit_lock_notified"] = False
@@ -261,16 +267,19 @@ class PositionStore(_SqliteStore):
 
             pos = {
                 "symbol": sym,
+                "side": norm_side,
                 "entry_price": entry_val,
                 "amount": float(amount),
                 "entry_time": get_beijing_time_str(),
                 "highest_price": entry_val,
+                "lowest_price": entry_val,
                 "current_price": entry_val,
                 "trailing_stop_triggered": False,
                 "trailing_stop_price": None,
                 "stop_loss_notified": False,
                 "profit_lock_notified": False,
                 "trendline": trendline,
+                "risk_interval": "1h",
                 "status": "OPEN",
                 "notes": notes or "Manual / Signal Entry",
             }
@@ -278,7 +287,7 @@ class PositionStore(_SqliteStore):
             self._open_positions.append(pos)
             if save:
                 self.save()
-            logger.info(f"✅ 成功录入新持仓: {sym} @ {entry_val} (数量: {amount})")
+            logger.info(f"✅ 成功录入新持仓: {sym} [{norm_side}] @ {entry_val} (数量: {amount})")
             return pos
 
     def close_position(
@@ -287,39 +296,50 @@ class PositionStore(_SqliteStore):
         reason: str = "MANUAL_CLOSE",
         exit_price: Optional[float] = None,
         *,
+        side: Optional[str] = None,
         save: bool = True,
     ) -> Optional[dict]:
         with self.transaction():
             sym = normalize_futures_symbol(symbol)
-            target_pos = None
-            for p in self._open_positions:
-                if p["symbol"] == sym and p["status"] == "OPEN":
-                    target_pos = p
-                    break
+            norm_side = normalize_position_side(side) if side is not None else None
+            matches = [
+                p for p in self._open_positions
+                if p["symbol"] == sym
+                and p["status"] == "OPEN"
+                and (norm_side is None or normalize_position_side(p.get("side")) == norm_side)
+            ]
+            if len(matches) > 1:
+                raise ValueError(
+                    f"Multiple open positions found for {sym} (both LONG and SHORT); specify side explicitly"
+                )
+            target_pos = matches[0] if matches else None
 
             if not target_pos:
-                logger.warning(f"未找到 {sym} 的开仓记录")
+                logger.warning(f"未找到 {sym} ({norm_side or 'ANY'}) 的开仓记录")
                 return None
 
+            pos_side = normalize_position_side(target_pos.get("side"))
+            target_pos["side"] = pos_side
             target_pos["status"] = reason
             target_pos["closed_at"] = db_store.now_beijing_iso()
             if exit_price is not None and float(exit_price) > 0:
                 target_pos["exit_price"] = float(exit_price)
                 entry_val = float(target_pos["entry_price"])
                 if entry_val > 0:
-                    pnl_pct = (target_pos["exit_price"] - entry_val) / entry_val * 100.0
+                    dir_sign = 1.0 if pos_side == "LONG" else -1.0
+                    pnl_pct = ((target_pos["exit_price"] - entry_val) * dir_sign / entry_val) * 100.0
                     target_pos["realized_pnl_pct"] = round(pnl_pct, 2)
 
             self._open_positions.remove(target_pos)
             if save:
                 self.save()
             db_store.append_position_history(self.database, target_pos, conn=self._tx_conn)
-            logger.info(f"✅ 成功平仓/移除持仓: {sym} (原因: {reason})")
+            logger.info(f"✅ 成功平仓/移除持仓: {sym} [{pos_side}] (原因: {reason})")
             return target_pos
 
 
 class ResonanceStateStore(_SqliteStore):
-    """基于 db_store.py 管理 SQLite resonance_state 共振状态记忆。"""
+    """基于 db_store.py 管理 SQLite resonance_state 趋势状态与突破防重记忆。"""
 
     def __init__(self, database: Path):
         super().__init__(database)
@@ -436,13 +456,13 @@ def run_evaluation_cycle(
     pos_store: PositionStore,
     cfg: dict[str, Any],
 ) -> dict[str, Any]:
-    """运行全套风控四重闭环评测。"""
+    """运行全套多空风控四重闭环单次评测 (15m 突破 + 1h 止损 + 1h ATR 保本)。"""
     layout_id = cfg.get("tradingview_layout_id", DEFAULT_TV_LAYOUT_ID)
-    act_pct = float(cfg.get("trailing_activation_pct", 6.0))
-    lock_pct = float(cfg.get("trailing_lock_pct", 1.0))
+    atr_cfg = cfg.get("atr_cfg") or get_atr_trailing_config()
+    watchlist = cfg.get("watchlist_symbols") or get_watchlist_symbols()
     db_path = Path(cfg["database_path"]) if cfg.get("database_path") else state_store.database
 
-    logger.info("--- 开始执行交易风控与预警循环评测 ---")
+    logger.info("--- 开始执行主流趋势双向风控与预警循环评测 ---")
 
     binance_sync_info = None
     b_client = BinanceFuturesClient(
@@ -450,9 +470,13 @@ def run_evaluation_cycle(
         cfg.get("binance_api_secret", ""),
     )
     if b_client.is_configured():
-        binance_sync_info = bpc.sync_binance_positions(b_client, pos_store, layout_id)
+        binance_sync_info = bpc.sync_binance_positions(
+            b_client, pos_store, layout_id, atr_cfg=atr_cfg
+        )
 
-    current_bucket = int(time.time() // 900) * 900
+    now_ts = time.time()
+    bucket_15m = int(now_ts // 900) * 900
+    bucket_1h = int(now_ts // 3600) * 3600
     candle_cache: dict[str, dict] = {}
     f2_status: dict[str, Any] = {}
     f3_status: dict[str, Any] = {}
@@ -463,9 +487,10 @@ def run_evaluation_cycle(
         notifier,
         state_store,
         layout_id,
+        watchlist=watchlist,
         candle_cache=candle_cache,
         status=f2_status,
-        current_bucket=current_bucket,
+        current_bucket=bucket_15m,
     )
     sl_alerts = check_feature_3_stop_loss(
         notifier,
@@ -473,32 +498,36 @@ def run_evaluation_cycle(
         layout_id,
         candle_cache=candle_cache,
         status=f3_status,
-        current_bucket=current_bucket,
+        current_bucket=bucket_1h,
     )
-    ts_events = check_feature_4_trailing_stops(notifier, pos_store, act_pct, lock_pct)
+    ts_events = check_feature_4_trailing_stops(
+        notifier, pos_store, atr_cfg=atr_cfg
+    )
 
     result = {
         "timestamp": get_beijing_time_str(),
+        "feature_1_regime_changes": len(res_alerts),
         "feature_1_resonance_new": len(res_alerts),
         "feature_2_breakout_signals": len(bo_alerts),
         "feature_2_had_error": bool(f2_status.get("had_error")),
         "feature_3_stop_loss_signals": len(sl_alerts),
         "feature_3_had_error": bool(f3_status.get("had_error")),
         "feature_4_trailing_stop_events": len(ts_events),
+        "watchlist_count": len(watchlist),
         "active_resonance_count": len(state_store.get_active_symbols()),
         "open_positions_count": len(pos_store.get_open_positions()),
         "binance_synced": binance_sync_info.get("synced") if binance_sync_info else False,
         "binance_active_positions": binance_sync_info.get("active_count", 0) if binance_sync_info else 0,
     }
     logger.info(
-        f"✓ 评测完成: 新共振={len(res_alerts)}, 突破开多={len(bo_alerts)}, "
-        f"破线止损={len(sl_alerts)}, 移动止盈事件={len(ts_events)}, 币安同步={result['binance_synced']}"
+        f"✓ 评测完成: 状态切换={len(res_alerts)}, 15m多空突破={len(bo_alerts)}, "
+        f"1h破线止损={len(sl_alerts)}, ATR保本事件={len(ts_events)}, 币安同步={result['binance_synced']}"
     )
     return result
 
 
 class TradeAlertDaemon:
-    """持续后台守护进程。"""
+    """持续后台守护进程（10s ATR保本 + 15m 多空突破 + 1h 破线风控与趋势切换）。"""
 
     def __init__(self, cfg: dict[str, Any], dry_run: bool = False):
         self.cfg = cfg
@@ -508,7 +537,9 @@ class TradeAlertDaemon:
         self.pos_store = PositionStore(self.database)
         self.running = True
         self.last_evaluated_15m_bucket = 0
-        self._eval_bucket = 0
+        self.last_evaluated_1h_bucket = 0
+        self._eval_15m_bucket = 0
+        self._eval_1h_bucket = 0
         self._feature_retry_state: dict[str, dict[str, Any]] = {
             "f2": {"done": False, "count": 0, "last_ts": 0.0},
             "f3": {"done": False, "count": 0, "last_ts": 0.0},
@@ -523,7 +554,7 @@ class TradeAlertDaemon:
             cfg.get("binance_api_secret", ""),
         )
         if self.binance_client.is_configured():
-            logger.info("✅ 币安合约 API 凭证已就绪，实盘持仓自动同步已激活。")
+            logger.info("✅ 币安合约 API 凭证已就绪，多空实盘持仓自动同步已激活。")
         else:
             logger.info("ℹ️ 币安 API 凭据未配置，采用本地/手动持仓模式。")
 
@@ -571,6 +602,7 @@ class TradeAlertDaemon:
     def _run_bucket_feature(
         self,
         key: str,
+        window_label: str,
         label: str,
         now_ts: float,
         fn: Callable[[dict[str, Any]], Any],
@@ -581,7 +613,7 @@ class TradeAlertDaemon:
         if state["count"] > 0 and (now_ts - state["last_ts"]) < 60.0:
             return False
         if state["count"] > 0:
-            logger.info(f"🔁 重试 15m {label} (第 {state['count'] + 1} 次)...")
+            logger.info(f"🔁 重试 {window_label} {label} (第 {state['count'] + 1} 次)...")
         status: dict[str, Any] = {}
         fn(status)
         if not status.get("had_error"):
@@ -591,18 +623,22 @@ class TradeAlertDaemon:
             state["count"] += 1
             state["last_ts"] = now_ts
             if state["count"] >= 3:
-                logger.warning(f"{label} 本 15m 窗口重试已达上限 (3 次)，等待下个 15m 周期")
+                logger.warning(f"{label} 本 {window_label} 窗口重试已达上限 (3 次)，等待下个 {window_label} 周期")
                 state["done"] = True
         return True
 
     def run_iteration(self, now: Optional[float] = None) -> None:
-        """执行单次守护主循环节拍。"""
+        """执行单次守护主循环节拍 (10s 持仓+ATR保本 / 15m 突破 / 1h 破线止损+趋势切换)。"""
         now_ts = now if now is not None else time.time()
         layout_id = self.cfg.get("tradingview_layout_id", DEFAULT_TV_LAYOUT_ID)
+        atr_cfg = self.cfg.get("atr_cfg") or get_atr_trailing_config()
+        watchlist = self.cfg.get("watchlist_symbols") or get_watchlist_symbols()
 
         if self.binance_client.is_configured():
             try:
-                bpc.sync_binance_positions(self.binance_client, self.pos_store, layout_id)
+                bpc.sync_binance_positions(
+                    self.binance_client, self.pos_store, layout_id, atr_cfg=atr_cfg
+                )
             except (BinanceAPIError, HttpError, TimeoutError, OSError) as e:
                 logger.warning(f"后台自动同步币安持仓异常: {e}")
 
@@ -623,14 +659,14 @@ class TradeAlertDaemon:
                 if db_unchanged
                 else self.pos_store.get_open_positions(conn=ro_conn)
             )
-            has_pending_stop_loss = any(
-                "pending_stop_loss_candle" in p
-                for p in open_positions
-            )
+            has_pending_stop_loss = any("pending_stop_loss_candle" in p for p in open_positions)
 
-            current_bucket = int(now_ts // 900) * 900
-            seconds_into_bucket = now_ts - current_bucket
+            bucket_15m = int(now_ts // 900) * 900
+            seconds_into_15m = now_ts - bucket_15m
+            bucket_1h = int(now_ts // 3600) * 3600
+            seconds_into_1h = now_ts - bucket_1h
             candle_cache: dict[str, dict] = {}
+
             pool_stamp = (
                 self._last_pool_stamp
                 if db_unchanged
@@ -654,10 +690,58 @@ class TradeAlertDaemon:
                     self._last_pool_stamp = pool_stamp
                 f1_checked_in_iteration = True
 
+            # --- 15m 收盘窗口：Feature 2 多空双向趋势线突破扫描 ---
+            if seconds_into_15m >= 10 and self.last_evaluated_15m_bucket != bucket_15m:
+                if self._eval_15m_bucket != bucket_15m:
+                    logger.info(f"⏰ 进入 15m 收盘确认窗口 ({get_beijing_time_str(now_ts)})，启动 Feature 2 多空突破扫描...")
+                    self._eval_15m_bucket = bucket_15m
+                    self._feature_retry_state["f2"] = {"done": False, "count": 0, "last_ts": 0.0}
+
+                f2_ran = self._run_bucket_feature(
+                    "f2",
+                    "15m",
+                    "Feature 2 多空突破扫描",
+                    now_ts,
+                    lambda st: check_feature_2_breakout(
+                        self.notifier,
+                        self.state_store,
+                        layout_id,
+                        watchlist=watchlist,
+                        candle_cache=candle_cache,
+                        status=st,
+                        current_bucket=bucket_15m,
+                    ),
+                )
+                if not f2_ran:
+                    if not db_unchanged and not f1_checked_in_iteration:
+                        self.state_store.load(only_if_changed=True, conn=ro_conn)
+                    if self.state_store.data.get("pending_breakouts"):
+                        check_feature_2_breakout(
+                            self.notifier,
+                            self.state_store,
+                            layout_id,
+                            watchlist=watchlist,
+                            retry_only=True,
+                        )
+                if self._feature_retry_state["f2"]["done"]:
+                    self.last_evaluated_15m_bucket = bucket_15m
+            else:
+                if not db_unchanged and not f1_checked_in_iteration:
+                    self.state_store.load(only_if_changed=True, conn=ro_conn)
+                if self.state_store.data.get("pending_breakouts"):
+                    check_feature_2_breakout(
+                        self.notifier,
+                        self.state_store,
+                        layout_id,
+                        watchlist=watchlist,
+                        retry_only=True,
+                    )
+
+            # --- 1h 整点收盘窗口：Feature 1 趋势切换 + Feature 3 1h 破线止损风控 ---
             f3_mutated = False
-            if seconds_into_bucket >= 10 and self.last_evaluated_15m_bucket != current_bucket:
-                if self._eval_bucket != current_bucket:
-                    logger.info(f"⏰ 进入 15m K线收盘确认窗口 ({get_beijing_time_str(now_ts)})，启动 Feature 1/2/3 联合校验...")
+            if seconds_into_1h >= 10 and self.last_evaluated_1h_bucket != bucket_1h:
+                if self._eval_1h_bucket != bucket_1h:
+                    logger.info(f"🕐 进入 1h 整点收盘风控窗口 ({get_beijing_time_str(now_ts)})，启动 Feature 1/3 校验...")
                     if not f1_checked_in_iteration:
                         f1_win_status: dict[str, Any] = {}
                         check_feature_1_resonance(
@@ -670,36 +754,13 @@ class TradeAlertDaemon:
                         f1_had_error = bool(f1_win_status.get("had_error"))
                         if pool_stamp is not None and not f1_had_error:
                             self._last_pool_stamp = pool_stamp
-                    self._eval_bucket = current_bucket
-                    for key in ("f2", "f3"):
-                        self._feature_retry_state[key] = {"done": False, "count": 0, "last_ts": 0.0}
+                    self._eval_1h_bucket = bucket_1h
+                    self._feature_retry_state["f3"] = {"done": False, "count": 0, "last_ts": 0.0}
 
-                f2_ran = self._run_bucket_feature(
-                    "f2",
-                    "Feature 2 突破扫描",
-                    now_ts,
-                    lambda st: check_feature_2_breakout(
-                        self.notifier,
-                        self.state_store,
-                        layout_id,
-                        candle_cache=candle_cache,
-                        status=st,
-                        current_bucket=current_bucket,
-                    ),
-                )
-                if not f2_ran:
-                    if not db_unchanged and not f1_checked_in_iteration:
-                        self.state_store.load(only_if_changed=True, conn=ro_conn)
-                    if self.state_store.data.get("pending_breakouts"):
-                        check_feature_2_breakout(
-                            self.notifier,
-                            self.state_store,
-                            layout_id,
-                            retry_only=True,
-                        )
                 f3_ran = self._run_bucket_feature(
                     "f3",
-                    "Feature 3 止损校验",
+                    "1h",
+                    "Feature 3 1h 止损校验",
                     now_ts,
                     lambda st: check_feature_3_stop_loss(
                         self.notifier,
@@ -707,7 +768,7 @@ class TradeAlertDaemon:
                         layout_id,
                         candle_cache=candle_cache,
                         status=st,
-                        current_bucket=current_bucket,
+                        current_bucket=bucket_1h,
                     ),
                 )
                 f3_mutated = f3_ran
@@ -718,40 +779,27 @@ class TradeAlertDaemon:
                         layout_id,
                         retry_only=True,
                         candle_cache=candle_cache,
-                        current_bucket=current_bucket,
+                        current_bucket=bucket_1h,
                     )
                     f3_mutated = True
 
-                if self._feature_retry_state["f2"]["done"] and self._feature_retry_state["f3"]["done"]:
-                    self.last_evaluated_15m_bucket = current_bucket
-            else:
-                if not db_unchanged:
-                    self.state_store.load(only_if_changed=True, conn=ro_conn)
-                if self.state_store.data.get("pending_breakouts"):
-                    check_feature_2_breakout(
-                        self.notifier,
-                        self.state_store,
-                        layout_id,
-                        retry_only=True,
-                    )
-                if has_pending_stop_loss:
-                    check_feature_3_stop_loss(
-                        self.notifier,
-                        self.pos_store,
-                        layout_id,
-                        retry_only=True,
-                        candle_cache=candle_cache,
-                        current_bucket=current_bucket,
-                    )
-                    f3_mutated = True
+                if self._feature_retry_state["f3"]["done"]:
+                    self.last_evaluated_1h_bucket = bucket_1h
+            elif has_pending_stop_loss:
+                check_feature_3_stop_loss(
+                    self.notifier,
+                    self.pos_store,
+                    layout_id,
+                    retry_only=True,
+                    candle_cache=candle_cache,
+                    current_bucket=bucket_1h,
+                )
+                f3_mutated = True
 
             if ro_conn is self._shared_ro_conn and ro_conn is not None:
                 if f1_had_error:
-                    # Keep candidate_snapshot polling active on the next tick so failed Feature 1 retries.
                     self._ro_data_version = None
                 elif not db_unchanged:
-                    # Commit the version observed BEFORE local snapshot reads so concurrent
-                    # writes during network I/O are never masked as db_unchanged on the next tick.
                     self._ro_data_version = observed_ro_ver
 
             has_open_positions = (
@@ -761,8 +809,7 @@ class TradeAlertDaemon:
                 check_feature_4_trailing_stops(
                     self.notifier,
                     self.pos_store,
-                    float(self.cfg.get("trailing_activation_pct", 6.0)),
-                    float(self.cfg.get("trailing_lock_pct", 1.0)),
+                    atr_cfg=atr_cfg,
                 )
         finally:
             if ephemeral_ro_conn is not None:
@@ -772,29 +819,37 @@ class TradeAlertDaemon:
         signal.signal(signal.SIGINT, self.handle_signal)
         signal.signal(signal.SIGTERM, self.handle_signal)
 
+        atr_cfg = self.cfg.get("atr_cfg") or get_atr_trailing_config()
+        watchlist = self.cfg.get("watchlist_symbols") or get_watchlist_symbols()
+
         logger.info("=======================================================")
-        logger.info("🛡️ “突破追多与移动保本系统”交易风控与信号预警守护进程 (Daemon) 启动")
+        logger.info("🛡️ “主流趋势双向风控系统”预警守护进程 (Daemon) 启动")
+        logger.info(f"   • 核心观察池: {', '.join(watchlist)}")
         logger.info(f"   • TV 布局 ID: {self.cfg.get('tradingview_layout_id')}")
-        logger.info(f"   • 移动止盈策略: +{self.cfg.get('trailing_activation_pct')}% 启动，锁定 +{self.cfg.get('trailing_lock_pct')}%")
-        logger.info("   • 15m K线判定窗口: mm:00+10s, mm:15+10s, mm:30+10s, mm:45+10s")
-        logger.info("   • 动态移动止盈刷新周期: 每 10 秒")
+        logger.info(
+            f"   • ATR 动态保本: 1h ATR({int(atr_cfg['atr_period'])}) × {atr_cfg['atr_activation_mult']} 激活 "
+            f"[{atr_cfg['atr_activation_min_pct']}%~{atr_cfg['atr_activation_max_pct']}%], "
+            f"× {atr_cfg['atr_lock_mult']} 锁利 [{atr_cfg['atr_lock_min_pct']}%~{atr_cfg['atr_lock_max_pct']}%]"
+        )
+        logger.info("   • 15m 多空突破判定窗口: mm:00+10s, mm:15+10s, mm:30+10s, mm:45+10s")
+        logger.info("   • 1h 破线止损风控窗口: 每小时整点 HH:00+10s")
+        logger.info("   • ATR 移动保本刷新周期: 每 10 秒")
         if self.binance_client.is_configured():
-            logger.info("   • 币安实盘自动同步: 已开启 (自动感知新开仓与平仓)")
+            logger.info("   • 币安实盘多空同步: 已开启 (LONG & SHORT 自动感知)")
         else:
-            logger.info("   • 币安实盘自动同步: 未配置 (手动持仓模式)")
+            logger.info("   • 币安实盘多空同步: 未配置 (手动持仓模式)")
         logger.info("=======================================================")
 
         startup_ts = time.time()
         try:
             cycle_res = run_evaluation_cycle(self.notifier, self.state_store, self.pos_store, self.cfg)
             self._last_pool_stamp = db_store.load_candidate_version(self.database)
-            startup_bucket = int(startup_ts // 900) * 900
-            if (
-                (startup_ts - startup_bucket) >= 10
-                and not cycle_res.get("feature_2_had_error")
-                and not cycle_res.get("feature_3_had_error")
-            ):
-                self.last_evaluated_15m_bucket = startup_bucket
+            startup_15m = int(startup_ts // 900) * 900
+            startup_1h = int(startup_ts // 3600) * 3600
+            if (startup_ts - startup_15m) >= 10 and not cycle_res.get("feature_2_had_error"):
+                self.last_evaluated_15m_bucket = startup_15m
+            if (startup_ts - startup_1h) >= 10 and not cycle_res.get("feature_3_had_error"):
+                self.last_evaluated_1h_bucket = startup_1h
         except (BinanceAPIError, HttpError, TimeoutError, OSError) as e:
             logger.error(f"初始初检网络/接口异常: {e}")
 
@@ -815,31 +870,40 @@ class TradeAlertDaemon:
 
 
 def format_positions_table(positions: List[dict]) -> str:
-    """生成格式化持仓控制台输出表格。"""
+    """生成格式化多空持仓控制台输出表格。"""
     if not positions:
         return "  (当前无未平仓持仓记录)"
 
-    header = f"{'Symbol':<12} | {'开仓价':<10} | {'当前价/最高价':<18} | {'盈亏%':<8} | {'移动止损价':<12} | {'状态':<14} | {'开仓时间'}"
-    divider = "-" * 95
+    header = (
+        f"{'Symbol':<11} | {'方向':<5} | {'开仓价':<10} | {'现价/极值':<18} | "
+        f"{'盈亏%':<8} | {'ATR保本门槛':<15} | {'保本止损价':<11} | {'状态'}"
+    )
+    divider = "-" * 106
     lines = [header, divider]
     for p in positions:
         sym = p["symbol"]
+        side = normalize_position_side(p.get("side"))
         entry_val = float(p["entry_price"])
         curr_raw = p.get("current_price")
         curr_val = float(curr_raw) if curr_raw is not None else entry_val
-        high_raw = p.get("highest_price")
-        high_val = float(high_raw) if high_raw is not None else entry_val
+        best_raw = p.get("highest_price") if side == "LONG" else p.get("lowest_price")
+        best_val = float(best_raw) if best_raw is not None else entry_val
         entry = format_alert_price(entry_val)
         curr = format_alert_price(curr_val)
-        highest = format_alert_price(high_val)
-        curr_high = f"{curr} / {highest}"
+        best = format_alert_price(best_val)
+        curr_best = f"{curr} / {best}"
         raw_pnl = p.get("pnl_pct")
         pnl = f"{float(raw_pnl):+.2f}%" if raw_pnl is not None else "--"
+        act_raw = p.get("trailing_activation_pct")
+        lock_raw = p.get("trailing_lock_pct")
+        atr_rule = f"+{float(act_raw):.2f}%/+{float(lock_raw):.2f}%" if (act_raw is not None and lock_raw is not None) else "待计算"
         ts_raw = p.get("trailing_stop_price")
         ts_price = format_alert_price(float(ts_raw)) if ts_raw is not None else "--"
         status = p["status"]
-        entry_t = p.get("entry_time") or "--"
-        lines.append(f"{sym:<12} | {entry:<10} | {curr_high:<18} | {pnl:<8} | {ts_price:<12} | {status:<14} | {entry_t}")
+        lines.append(
+            f"{sym:<11} | {side:<5} | {entry:<10} | {curr_best:<18} | "
+            f"{pnl:<8} | {atr_rule:<15} | {ts_price:<11} | {status}"
+        )
     return "\n".join(lines)
 
 
@@ -847,15 +911,16 @@ def main() -> None:
     managed_handlers = configure_logging()
     try:
         parser = argparse.ArgumentParser(
-            description="“突破追多与移动保本系统”四重闭环守护体系 (Trade Alert & Risk Management Daemon)"
+            description="“主流趋势双向风控系统”守护进程 (15m多空入场 / 1h破线风控 / 1h ATR移动保本)"
         )
-        parser.add_argument("--sync-binance", action="store_true", help="立即从币安合约拉取实盘活跃持仓并自动同步")
+        parser.add_argument("--sync-binance", action="store_true", help="立即从币安合约拉取实盘活跃多空持仓并自动同步")
         parser.add_argument("--check-once", action="store_true", help="执行单次全量评测并输出汇总")
-        parser.add_argument("--daemon", action="store_true", help="启动持续后台守护进程 (10s 移动止盈巡检 + 15m 整点收盘突破/止损)")
-        parser.add_argument("--add-pos", nargs=2, metavar=("SYMBOL", "ENTRY_PRICE"), help="手动录入新持仓 (例如: --add-pos YBUSDT 0.54)")
+        parser.add_argument("--daemon", action="store_true", help="启动持续后台守护进程 (10s ATR保本 + 15m突破 + 1h止损)")
+        parser.add_argument("--add-pos", nargs=2, metavar=("SYMBOL", "ENTRY_PRICE"), help="手动录入新持仓 (例如: --add-pos BTCUSDT 95000)")
+        parser.add_argument("--side", choices=["LONG", "SHORT"], default=None, help="持仓方向 LONG 或 SHORT (与 --add-pos / --close-pos 配合)")
         parser.add_argument("--amount", type=float, default=0.0, help="持仓数量 (与 --add-pos 配合使用)")
-        parser.add_argument("--list-pos", action="store_true", help="打印当前未平仓持仓清单与动态止盈状态")
-        parser.add_argument("--close-pos", metavar="SYMBOL", help="平仓并归档指定持仓 (例如: --close-pos YBUSDT)")
+        parser.add_argument("--list-pos", action="store_true", help="打印当前未平仓多空持仓清单与 ATR 保本状态")
+        parser.add_argument("--close-pos", metavar="SYMBOL", help="平仓并归档指定持仓 (例如: --close-pos BTCUSDT --side SHORT)")
         parser.add_argument("--dry-run", action="store_true", help="强制以模拟/日志模式运行，不发送真实 Server酱 微信通知")
 
         args = parser.parse_args()
@@ -869,7 +934,7 @@ def main() -> None:
             )
             if not b_client.is_configured():
                 print("\n⚠️ 币安 API Key / Secret 未配置，系统运行于手动/离线模式。")
-                print("如需启用币安实盘自动同步，请在项目根目录 .env 或环境变量 (BINANCE_API_KEY, BINANCE_API_SECRET) 中配置凭据。\n")
+                print("如需启用币安实盘自动同步，请在 .env 或环境变量中配置 BINANCE_API_KEY 与 BINANCE_API_SECRET。\n")
                 return
 
             store = PositionStore(db_path)
@@ -877,22 +942,23 @@ def main() -> None:
                 b_client,
                 store,
                 cfg.get("tradingview_layout_id", DEFAULT_TV_LAYOUT_ID),
+                atr_cfg=cfg.get("atr_cfg"),
             )
-            print("\n========================= 币安实盘持仓同步结果 =========================")
+            print("\n========================= 币安实盘多空持仓同步结果 =========================")
             print(f"• 同步状态: {'成功' if res['synced'] else '失败'} ({res['reason']})")
-            count_label = "币安多头持仓数" if res["synced"] else "保留的本地持仓数"
+            count_label = "币安活跃持仓数" if res["synced"] else "保留的本地持仓数"
             print(f"• {count_label}: {res['active_count']}")
             print(f"• 新增同步标的: {', '.join(res['new_added']) if res['new_added'] else '无'}")
             print(f"• 自动归档平仓: {', '.join(res['auto_closed']) if res['auto_closed'] else '无'}")
             if res.get("active_positions"):
-                print("-" * 72)
-                print("币安实时活跃多头列表:")
+                print("-" * 76)
+                print("币安实时活跃持仓列表 (LONG & SHORT):")
                 for p in res["active_positions"]:
                     print(
-                        f"  - {p['symbol']}: 均价 {p['entry_price']} | 数量 {p['amount']} | "
+                        f"  - {p['symbol']} [{p['side']}]: 均价 {p['entry_price']} | 数量 {p['amount']} | "
                         f"标记价 {p['mark_price']} | 未实现盈亏 {p['unrealized_pnl']} USDT ({p['leverage']}x)"
                     )
-            print("========================================================================\n")
+            print("============================================================================\n")
             return
 
         if args.add_pos:
@@ -902,17 +968,18 @@ def main() -> None:
             except ValueError:
                 logger.error(f"无效的开仓价格: {price_str}")
                 sys.exit(1)
+            side = args.side or "LONG"
             store = PositionStore(db_path)
-            store.add_position(sym, entry_price, amount=args.amount)
-            print(f"✅ 持仓 {clean_symbol(sym)} 录入成功！")
+            store.add_position(sym, entry_price, amount=args.amount, side=side)
+            print(f"✅ 持仓 {clean_symbol(sym)} [{side}] 录入成功！")
             return
 
         if args.close_pos:
             sym = args.close_pos
             store = PositionStore(db_path)
-            res = store.close_position(sym, reason="MANUAL_CLOSE")
+            res = store.close_position(sym, reason="MANUAL_CLOSE", side=args.side)
             if res:
-                print(f"✅ 持仓 {clean_symbol(sym)} 已手动平仓并归档！")
+                print(f"✅ 持仓 {clean_symbol(sym)} [{res['side']}] 已手动平仓并归档！")
             else:
                 print(f"⚠️ 未找到 {clean_symbol(sym)} 的开仓记录。")
             return
@@ -931,14 +998,16 @@ def main() -> None:
                 for p in open_pos:
                     curr_p = prices.get(clean_symbol(p["symbol"]))
                     entry_val = float(p["entry_price"])
+                    side = normalize_position_side(p.get("side"))
                     if curr_p is not None and curr_p > 0 and entry_val > 0:
+                        dir_sign = 1.0 if side == "LONG" else -1.0
                         p["current_price"] = curr_p
-                        p["pnl_pct"] = round((curr_p - entry_val) / entry_val * 100.0, 2)
-            print("\n========================= 当前有效开仓清单 =========================")
+                        p["pnl_pct"] = round(((curr_p - entry_val) * dir_sign / entry_val) * 100.0, 2)
+            print("\n========================= 当前有效多空开仓清单 =========================")
             if price_fetch_warning:
                 print(price_fetch_warning)
             print(format_positions_table(open_pos))
-            print("===================================================================\n")
+            print("========================================================================\n")
             return
 
         if args.check_once:

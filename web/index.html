@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <title>突破追多与移动保本系统 — 策略监控看板</title>
+  <title>主流趋势双向风控系统 — 策略监控驾驶舱</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Crect width='16' height='16' rx='3' fill='%230b0e13'/%3E%3Cpath d='M1.5 3.5L14.5 11.5' stroke='%23f0b429' stroke-width='1.4' stroke-dasharray='2 2'/%3E%3Cpath d='M2 12.5L6 8.5L9.2 10.2L14 3.5' stroke='%23f1f5f9' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='10.8' cy='8' r='2' fill='%23f0b429'/%3E%3C/svg%3E">
   <link rel="preload" as="fetch" crossorigin="anonymous" href="api/config">
   <link rel="stylesheet" href="static/tailwind.css">
@@ -25,7 +25,7 @@
             <path d="M2 12.5L6 8.5L9.2 10.2L14 3.5" stroke="#f1f5f9" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
             <circle cx="10.8" cy="8" r="2" fill="#f0b429"/>
           </svg>
-          <h1 class="text-base sm:text-xl font-bold tracking-[-0.025em] text-[#f1f5f9]">突破追多与移动保本系统</h1>
+          <h1 class="text-lg sm:text-xl font-bold tracking-[-0.025em] text-[#f1f5f9]">主流趋势双向风控系统</h1>
         </div>
 
         <div class="hidden xl:block h-4 w-px bg-[#222b38]" aria-hidden="true"></div>
@@ -37,30 +37,30 @@
               <span>币安 60s 轮询</span>
             </span>
           </span>
-          <span class="px-2 py-0.5 font-sans tabular-nums text-[#f5c451] bg-[#10151d] inline-flex items-center gap-1.5 flex-1 sm:flex-none" title="距离下个整点资费结算窗口倒计时">
-            <span class="text-[#9fb0c5]">整点结算</span>
+          <span class="px-2 py-0.5 font-sans tabular-nums text-[#f5c451] bg-[#10151d] inline-flex items-center gap-1.5 flex-1 sm:flex-none" title="距离下个 1h 整点风控与资费结算倒计时">
+            <span class="text-[#9fb0c5]">1h 整点</span>
             <span id="settle-countdown" class="font-mono font-semibold">--:--</span>
           </span>
-          <span id="pool-updated-time" class="px-2 py-0.5 font-sans tabular-nums text-[#9fb0c5] bg-[#10151d] inline-flex items-center flex-1 sm:flex-none" title="底池扫描快照更新时间">底池: --</span>
+          <span id="pool-updated-time" class="px-2 py-0.5 font-sans tabular-nums text-[#9fb0c5] bg-[#10151d] inline-flex items-center flex-1 sm:flex-none" title="观察池多周期快照更新时间">快照: --</span>
           <span id="ticker-synced-time" class="hidden sm:inline-flex px-2 py-0.5 font-sans tabular-nums text-[#9fb0c5] bg-[#10151d] items-center" title="币安行情最后同步时间">行情: --</span>
         </div>
       </div>
 
       <div class="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
         <nav aria-label="全系统核心视图导航" class="inline-flex items-center border border-[#283446] rounded-[4px] divide-x divide-[#283446] overflow-hidden bg-[#0b0e13]">
-          <a href="index.html" aria-current="page" class="px-2.5 sm:px-3 py-1 text-xs font-semibold bg-[#192231] text-[#f1f5f9] transition-colors">策略监控看板</a>
+          <a href="index.html" aria-current="page" class="px-2.5 sm:px-3 py-1 text-xs font-semibold bg-[#192231] text-[#f1f5f9] transition-colors">策略驾驶舱</a>
           <a href="account.html" class="px-2.5 sm:px-3 py-1 text-xs font-medium text-[#9fb0c5] hover:text-[#f1f5f9] hover:bg-[#151c27] transition-colors">账户数据分析</a>
-          <a href="playbook.html" class="px-2.5 sm:px-3 py-1 text-xs font-medium text-[#9fb0c5] hover:text-[#f1f5f9] hover:bg-[#151c27] transition-colors">二段爆发战法</a>
+          <a href="playbook.html" class="px-2.5 sm:px-3 py-1 text-xs font-medium text-[#9fb0c5] hover:text-[#f1f5f9] hover:bg-[#151c27] transition-colors">双向趋势战法</a>
         </nav>
 
         <div class="flex items-center gap-1.5">
-          <button id="btn-manual-sync" type="button" class="px-2.5 py-1 text-xs font-medium rounded-[4px] bg-[#151c27] hover:bg-[#1d2736] text-[#f1f5f9] border border-[#283446] hover:border-[#3b4d66] inline-flex items-center gap-1.5 transition-colors" title="立即刷新全池价格与资金费率">
+          <button id="btn-manual-sync" type="button" class="px-2.5 py-1 text-xs font-medium rounded-[4px] bg-[#151c27] hover:bg-[#1d2736] text-[#f1f5f9] border border-[#283446] hover:border-[#3b4d66] inline-flex items-center gap-1.5 transition-colors" title="立即刷新核心观察池行情与资费">
             <svg class="w-3.5 h-3.5 text-[#9fb0c5]" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2.5V5.5H10.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
             <span>刷新</span>
           </button>
-          <button id="btn-toggle-drawer" type="button" aria-expanded="false" aria-controls="tv-drawer" class="px-2.5 py-1 text-xs font-medium rounded-[4px] bg-[#151c27] hover:bg-[#1d2736] text-[#9fb0c5] hover:text-[#f1f5f9] border border-[#283446] hover:border-[#3b4d66] inline-flex items-center gap-1.5 transition-colors" title="展开或收起 TradingView 对数画线与执行纪律速查">
+          <button id="btn-toggle-drawer" type="button" aria-expanded="false" aria-controls="tv-drawer" class="px-2.5 py-1 text-xs font-medium rounded-[4px] bg-[#151c27] hover:bg-[#1d2736] text-[#9fb0c5] hover:text-[#f1f5f9] border border-[#283446] hover:border-[#3b4d66] inline-flex items-center gap-1.5 transition-colors" title="展开或收起 15m 入场 / 1h 风控 / ATR 保本纪律速查">
             <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M2.5 4.5H13.5M2.5 8H10.5M2.5 11.5H13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
             </svg>
@@ -73,13 +73,13 @@
 
   <div class="w-full max-w-[1680px] mx-auto px-3 sm:px-5 py-3">
 
-    <main class="space-y-2.5">
+    <main class="space-y-3">
       <!-- On-Demand Execution Quick Reference Sheet -->
-      <section id="tv-drawer" aria-label="实战四步法速查" class="hidden ledger-frame overflow-hidden text-xs">
+      <section id="tv-drawer" aria-label="双向趋势四步执行速查" class="hidden ledger-frame overflow-hidden text-xs">
         <div class="flex items-center justify-between px-3.5 py-2 bg-[#151c27] border-b border-[#222b38] gap-2">
           <div class="flex items-center gap-3 flex-wrap">
-            <h2 class="text-xs font-semibold text-[#f1f5f9]">实战四步执行基准</h2>
-            <span class="text-[#9fb0c5] font-sans text-[11px]">TV 快捷键：对数坐标 <kbd class="px-1.5 py-0.5 bg-[#0b0e13] rounded-[3px] border border-[#283446] font-mono text-[#f1f5f9]">Alt+L</kbd> · 趋势线 <kbd class="px-1.5 py-0.5 bg-[#0b0e13] rounded-[3px] border border-[#283446] font-mono text-[#f1f5f9]">Alt+T</kbd> · 周期切换 <kbd class="px-1.5 py-0.5 bg-[#0b0e13] rounded-[3px] border border-[#283446] font-mono text-[#f1f5f9]">15</kbd> / <kbd class="px-1.5 py-0.5 bg-[#0b0e13] rounded-[3px] border border-[#283446] font-mono text-[#f1f5f9]">60</kbd></span>
+            <h2 class="text-xs font-semibold text-[#f1f5f9]">双向趋势四步执行基准</h2>
+            <span class="text-[#9fb0c5] font-sans text-[11px]">TV 快捷键：对数 <kbd class="px-1.5 py-0.5 bg-[#0b0e13] rounded-[3px] border border-[#283446] font-mono text-[#f1f5f9]">Alt+L</kbd> · 趋势线 <kbd class="px-1.5 py-0.5 bg-[#0b0e13] rounded-[3px] border border-[#283446] font-mono text-[#f1f5f9]">Alt+T</kbd> · 周期 <kbd class="px-1.5 py-0.5 bg-[#0b0e13] rounded-[3px] border border-[#283446] font-mono text-[#f1f5f9]">15</kbd> / <kbd class="px-1.5 py-0.5 bg-[#0b0e13] rounded-[3px] border border-[#283446] font-mono text-[#f1f5f9]">60</kbd></span>
           </div>
           <button id="btn-close-drawer" type="button" class="w-8 h-8 rounded-[4px] text-[#9fb0c5] hover:text-[#f1f5f9] hover:bg-[#222b38] inline-flex items-center justify-center transition-colors" aria-label="关闭速查">
             <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -90,131 +90,134 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 bg-[#222b38] gap-px text-[12px] leading-relaxed">
           <div class="ledger-cell p-3 space-y-1">
             <div class="flex items-center justify-between">
-              <span class="font-semibold text-[#f1f5f9]">1. 双核共振初选</span>
-              <span class="font-mono tabular-nums text-[11px] text-[#f5c451]">&lt;$30M · ≥1.5x</span>
+              <span class="font-semibold text-[#f1f5f9]">1. 4h/1h 趋势定势</span>
+              <span class="font-mono tabular-nums text-[11px] text-[#f5c451]">ADX · ER</span>
             </div>
-            <p class="text-[#9fb0c5] text-[11px]">CMC 流通市值低于 3,000 万美元，1h EMA(5&gt;10) 顺势叠加强换手；优选非负健康费率，负费率贴水提示空头拥挤风险。</p>
+            <p class="text-[#9fb0c5] text-[11px]">聚焦 BTC/ETH/ZEC 核心流畅标的；流畅多/空或 4h 顺势 1h 回踩准备开仓，震荡区保持观望。</p>
           </div>
           <div class="ledger-cell p-3 space-y-1">
             <div class="flex items-center justify-between">
-              <span class="font-semibold text-[#f1f5f9]">2. TV 对数画线</span>
-              <span class="font-sans text-[11px] text-[#9fb0c5]"><span class="font-mono">15m</span> 对数</span>
+              <span class="font-semibold text-[#f1f5f9]">2. 15m 双向画线入场</span>
+              <span class="font-sans text-[11px] text-[#38d99f]"><span class="font-mono">15m</span> 突破/跌破</span>
             </div>
-            <p class="text-[#9fb0c5] text-[11px]">进入专属云端布局开启对数坐标，在 15m 周期连接回踩高点绘制下降趋势线。</p>
+            <p class="text-[#9fb0c5] text-[11px]">下降线 15m 收盘向上突破做多，上升线 15m 收盘向下跌破做空，后台每 15m 自动确认推送。</p>
           </div>
           <div class="ledger-cell p-3 space-y-1">
             <div class="flex items-center justify-between">
-              <span class="font-semibold text-[#f1f5f9]">3. 15m 收盘突破</span>
-              <span class="font-sans font-medium text-[11px] text-[#38d99f]">实体站稳开多</span>
+              <span class="font-semibold text-[#f1f5f9]">3. 1h 破线硬止损</span>
+              <span class="font-sans text-[11px] text-[#f8717e]"><span class="font-mono">1h</span> 整点收盘</span>
             </div>
-            <p class="text-[#9fb0c5] text-[11px]">等待 15m K 线收盘价站上对数趋势线确认入场，守护进程同步推送 Server 酱提醒。</p>
+            <p class="text-[#9fb0c5] text-[11px]">开仓后切 1h 图画防守线（未补画前自动沿用 15m 线兜底），1h 收盘多单跌破或空单上穿即止损。</p>
           </div>
           <div class="ledger-cell p-3 space-y-1">
             <div class="flex items-center justify-between">
-              <span class="font-semibold text-[#f1f5f9]">4. 破线止损与锁利</span>
-              <span class="font-sans tabular-nums text-[11px] text-[#f8717e]"><span class="font-mono">&lt;1.5%</span> 止损 · <span class="font-mono">+6%</span> 保本</span>
+              <span class="font-semibold text-[#f1f5f9]">4. 1h ATR 动态保本</span>
+              <span class="font-mono tabular-nums text-[11px] text-[#8ab8ff]">3×ATR → 0.6×ATR</span>
             </div>
-            <p class="text-[#9fb0c5] text-[11px]">15m 收盘跌回线内无条件止损；浮盈达 +6% 自动设立开仓价 +1% 移动锁利提醒。</p>
+            <p class="text-[#9fb0c5] text-[11px]">建仓锁定 1h ATR(14)% 基准，多空对称 10s 巡检自动激活与触线锁利。</p>
           </div>
         </div>
       </section>
 
-      <!-- Signature Swiss Zone Schedule Strip (Connected 1px Hairline Matrix) -->
-      <section aria-label="交易机会区分区时刻表" class="ledger-grid grid grid-cols-2 lg:grid-cols-5 text-xs">
-        <div data-zone="resonance" role="button" tabindex="0" aria-pressed="true" class="kpi-card card-resonance active px-3 sm:px-3.5 py-2 flex flex-col justify-between gap-2">
+      <!-- Signature Swiss Regime Strip -->
+      <section aria-label="核心标的趋势状态分区" class="ledger-grid grid grid-cols-2 lg:grid-cols-5 text-xs">
+        <div data-zone="all" role="button" tabindex="0" aria-pressed="true" class="kpi-card card-all active px-3 sm:px-3.5 py-2 flex flex-col justify-between gap-2 col-span-2 lg:col-span-1">
           <div class="flex items-center justify-between gap-1.5">
-            <span class="kpi-zone-title text-xs truncate">顺势高换手共振区</span>
+            <span class="kpi-zone-title text-xs truncate">全部核心标的</span>
             <div class="flex items-center gap-1.5 shrink-0">
-              <span id="kpi-resonance-pct" class="text-[10px] font-mono tabular-nums text-[#7f91a8]">--</span>
+              <span class="text-[10px] font-mono tabular-nums text-[#7f91a8]">100%</span>
               <kbd class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono bg-[#0b0e13] text-[#9fb0c5] border border-[#283446]">1</kbd>
             </div>
           </div>
           <div class="flex items-baseline justify-between gap-2">
-            <div class="text-xl sm:text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none"><span id="kpi-resonance-count">--</span></div>
-            <div id="kpi-resonance-sub" class="text-[11px] text-[#f5c451] font-sans tabular-nums truncate">--</div>
+            <div class="text-xl sm:text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none"><span id="kpi-all-count">--</span></div>
+            <div id="kpi-all-sub" class="text-[11px] text-[#8ab8ff] font-mono tabular-nums truncate">均 ATR --</div>
           </div>
-          <div id="kpi-resonance-sample" class="hidden sm:block text-[11px] text-[#9fb0c5] font-sans tabular-nums truncate border-t border-[#1c2532] pt-1.5">代表: --</div>
+          <div id="kpi-all-sample" class="hidden sm:block text-[11px] text-[#9fb0c5] font-mono tabular-nums truncate border-t border-[#1c2532] pt-1.5">BTC · ETH · ZEC</div>
           <div class="zone-progress-track" aria-hidden="true">
-            <div id="kpi-resonance-bar" class="zone-progress-fill" style="width: 0%"></div>
+            <div id="kpi-all-bar" class="zone-progress-fill" style="width: 100%; background-color: #3b82f6"></div>
           </div>
         </div>
 
-        <div data-zone="neg_fr" role="button" tabindex="0" aria-pressed="false" class="kpi-card card-neg-fr px-3 sm:px-3.5 py-2 flex flex-col justify-between gap-2">
+        <div data-zone="trend_long" role="button" tabindex="0" aria-pressed="false" class="kpi-card card-ema-bull px-3 sm:px-3.5 py-2 flex flex-col justify-between gap-2">
           <div class="flex items-center justify-between gap-1.5">
-            <span class="kpi-zone-title text-xs truncate">负费率贴水区</span>
+            <span class="kpi-zone-title text-xs truncate">流畅多头区</span>
             <div class="flex items-center gap-1.5 shrink-0">
-              <span id="kpi-neg-fr-pct" class="text-[10px] font-mono tabular-nums text-[#7f91a8]">--</span>
+              <span id="kpi-long-pct" class="text-[10px] font-mono tabular-nums text-[#7f91a8]">--</span>
               <kbd class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono bg-[#0b0e13] text-[#9fb0c5] border border-[#283446]">2</kbd>
             </div>
           </div>
           <div class="flex items-baseline justify-between gap-2">
-            <div class="text-xl sm:text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none"><span id="kpi-neg-fr-count">--</span></div>
-            <div class="text-[11px] text-[#f8717e] font-sans tabular-nums truncate">4h 费率 &lt; 0%</div>
+            <div class="text-xl sm:text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none"><span id="kpi-long-count">--</span></div>
+            <div class="text-[11px] text-[#38d99f] font-sans tabular-nums truncate">4h+1h 顺势多</div>
           </div>
-          <div id="kpi-neg-fr-sample" class="hidden sm:block text-[11px] text-[#9fb0c5] font-sans tabular-nums truncate border-t border-[#1c2532] pt-1.5">贴水深: --</div>
+          <div id="kpi-long-sample" class="hidden sm:block text-[11px] text-[#9fb0c5] font-mono tabular-nums truncate border-t border-[#1c2532] pt-1.5">--</div>
           <div class="zone-progress-track" aria-hidden="true">
-            <div id="kpi-neg-fr-bar" class="zone-progress-fill" style="width: 0%; background-color: #f25565"></div>
+            <div id="kpi-long-bar" class="zone-progress-fill" style="width: 0%; background-color: #22c58b"></div>
           </div>
         </div>
 
-        <div data-zone="high_tr" role="button" tabindex="0" aria-pressed="false" class="kpi-card card-high-tr px-3 sm:px-3.5 py-2 flex flex-col justify-between gap-2">
+        <div data-zone="trend_short" role="button" tabindex="0" aria-pressed="false" class="kpi-card card-neg-fr px-3 sm:px-3.5 py-2 flex flex-col justify-between gap-2">
           <div class="flex items-center justify-between gap-1.5">
-            <span class="kpi-zone-title text-xs truncate">巨量高换手区</span>
+            <span class="kpi-zone-title text-xs truncate">流畅空头区</span>
             <div class="flex items-center gap-1.5 shrink-0">
-              <span id="kpi-high-tr-pct" class="text-[10px] font-mono tabular-nums text-[#7f91a8]">--</span>
+              <span id="kpi-short-pct" class="text-[10px] font-mono tabular-nums text-[#7f91a8]">--</span>
               <kbd class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono bg-[#0b0e13] text-[#9fb0c5] border border-[#283446]">3</kbd>
             </div>
           </div>
           <div class="flex items-baseline justify-between gap-2">
-            <div class="text-xl sm:text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none"><span id="kpi-high-tr-count">--</span></div>
-            <div id="kpi-high-tr-sub" class="text-[11px] text-[#8ab8ff] font-sans tabular-nums truncate">换手 ≥ 1.5x</div>
+            <div class="text-xl sm:text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none"><span id="kpi-short-count">--</span></div>
+            <div class="text-[11px] text-[#f8717e] font-sans tabular-nums truncate">4h+1h 顺势空</div>
           </div>
-          <div id="kpi-high-tr-sample" class="hidden sm:block text-[11px] text-[#9fb0c5] font-sans tabular-nums truncate border-t border-[#1c2532] pt-1.5">最高: --</div>
+          <div id="kpi-short-sample" class="hidden sm:block text-[11px] text-[#9fb0c5] font-mono tabular-nums truncate border-t border-[#1c2532] pt-1.5">--</div>
           <div class="zone-progress-track" aria-hidden="true">
-            <div id="kpi-high-tr-bar" class="zone-progress-fill" style="width: 0%; background-color: #60a5fa"></div>
+            <div id="kpi-short-bar" class="zone-progress-fill" style="width: 0%; background-color: #f25565"></div>
           </div>
         </div>
 
-        <div data-zone="ema_bull" role="button" tabindex="0" aria-pressed="false" class="kpi-card card-ema-bull px-3 sm:px-3.5 py-2 flex flex-col justify-between gap-2">
+        <div data-zone="pullback" role="button" tabindex="0" aria-pressed="false" class="kpi-card card-resonance px-3 sm:px-3.5 py-2 flex flex-col justify-between gap-2">
           <div class="flex items-center justify-between gap-1.5">
-            <span class="kpi-zone-title text-xs truncate">1h EMA 顺势区</span>
+            <span class="kpi-zone-title text-xs truncate">回踩蓄势区</span>
             <div class="flex items-center gap-1.5 shrink-0">
-              <span id="kpi-ema-bull-pct" class="text-[10px] font-mono tabular-nums text-[#7f91a8]">--</span>
+              <span id="kpi-pullback-pct" class="text-[10px] font-mono tabular-nums text-[#7f91a8]">--</span>
               <kbd class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono bg-[#0b0e13] text-[#9fb0c5] border border-[#283446]">4</kbd>
             </div>
           </div>
           <div class="flex items-baseline justify-between gap-2">
-            <div class="text-xl sm:text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none"><span id="kpi-ema-bull-count">--</span></div>
-            <div class="text-[11px] text-[#38d99f] font-mono tabular-nums truncate">1h EMA5&gt;10</div>
+            <div class="text-xl sm:text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none"><span id="kpi-pullback-count">--</span></div>
+            <div id="kpi-pullback-sub" class="text-[11px] text-[#f5c451] font-sans tabular-nums truncate">15m 待画线</div>
           </div>
-          <div id="kpi-ema-bull-sample" class="hidden sm:block text-[11px] text-[#9fb0c5] font-sans tabular-nums truncate border-t border-[#1c2532] pt-1.5">多头: --</div>
+          <div id="kpi-pullback-sample" class="hidden sm:block text-[11px] text-[#9fb0c5] font-mono tabular-nums truncate border-t border-[#1c2532] pt-1.5">--</div>
           <div class="zone-progress-track" aria-hidden="true">
-            <div id="kpi-ema-bull-bar" class="zone-progress-fill" style="width: 0%; background-color: #22c58b"></div>
+            <div id="kpi-pullback-bar" class="zone-progress-fill" style="width: 0%; background-color: #f0b429"></div>
           </div>
         </div>
 
-        <div data-zone="all" role="button" tabindex="0" aria-pressed="false" class="kpi-card card-all px-3 sm:px-3.5 py-2 flex flex-col justify-between gap-2 col-span-2 lg:col-span-1">
+        <div data-zone="range" role="button" tabindex="0" aria-pressed="false" class="kpi-card card-high-tr px-3 sm:px-3.5 py-2 flex flex-col justify-between gap-2">
           <div class="flex items-center justify-between gap-1.5">
-            <span class="kpi-zone-title text-xs truncate">全量候选底池</span>
+            <span class="kpi-zone-title text-xs truncate">震荡观望区</span>
             <div class="flex items-center gap-1.5 shrink-0">
-              <span class="text-[10px] font-mono tabular-nums text-[#7f91a8]">100%</span>
+              <span id="kpi-range-pct" class="text-[10px] font-mono tabular-nums text-[#7f91a8]">--</span>
               <kbd class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono bg-[#0b0e13] text-[#9fb0c5] border border-[#283446]">5</kbd>
             </div>
           </div>
           <div class="flex items-baseline justify-between gap-2">
-            <div class="text-xl sm:text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none"><span id="kpi-all-count">--</span></div>
-            <div id="kpi-all-sub" class="text-[11px] text-[#8ab8ff] font-sans tabular-nums truncate">--</div>
+            <div class="text-xl sm:text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none"><span id="kpi-range-count">--</span></div>
+            <div class="text-[11px] text-[#9fb0c5] font-sans tabular-nums truncate">低效横盘</div>
           </div>
-          <div id="kpi-all-sample" class="hidden sm:block text-[11px] text-[#9fb0c5] font-sans tabular-nums truncate border-t border-[#1c2532] pt-1.5">门槛: 市值 &lt; $30M</div>
+          <div id="kpi-range-sample" class="hidden sm:block text-[11px] text-[#9fb0c5] font-mono tabular-nums truncate border-t border-[#1c2532] pt-1.5">--</div>
           <div class="zone-progress-track" aria-hidden="true">
-            <div id="kpi-all-bar" class="zone-progress-fill" style="width: 0%; background-color: #3b82f6"></div>
+            <div id="kpi-range-bar" class="zone-progress-fill" style="width: 0%; background-color: #60a5fa"></div>
           </div>
         </div>
       </section>
 
-      <!-- Candidate Pool & TV Launchpad Ledger -->
+      <!-- Core Watchlist Tactical Cards (BTC / ETH / ZEC Side-by-Side Cockpit) -->
+      <section aria-label="核心标的战术驾驶舱" id="watchlist-cockpit-grid" class="grid grid-cols-1 lg:grid-cols-3 gap-3"></section>
+
+      <!-- Detailed Watchlist Multi-Timeframe Comparison Table -->
       <section aria-labelledby="pool-table-heading" class="ledger-frame overflow-hidden">
-        <h2 id="pool-table-heading" class="sr-only">候选币池实时行情表格</h2>
+        <h2 id="pool-table-heading" class="sr-only">核心观察池多周期结构明细表</h2>
         <div id="candidates-sort-status" role="status" aria-live="polite" class="sr-status"></div>
 
         <!-- Unified Toolbar -->
@@ -225,7 +228,7 @@
             <div class="h-3.5 w-px bg-[#222b38] hidden sm:block" aria-hidden="true"></div>
 
             <div class="flex items-center gap-1.5">
-              <button id="btn-batch-copy-tv" type="button" class="btn-primary-cobalt px-2.5 py-1 text-xs rounded-[4px] inline-flex items-center gap-1.5 transition-colors" title="复制当前列表代码，在 TradingView 自选列表粘贴即可批量添加">
+              <button id="btn-batch-copy-tv" type="button" class="btn-primary-cobalt px-2.5 py-1 text-xs rounded-[4px] inline-flex items-center gap-1.5 transition-colors" title="复制当前标的列表代码，直接粘贴至 TradingView 自选">
                 <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <rect x="5.5" y="5.5" width="8" height="8" rx="1.2" stroke="currentColor" stroke-width="1.4"/>
                   <path d="M3.5 10.5H3A1.5 1.5 0 0 1 1.5 9V3A1.5 1.5 0 0 1 3 1.5H9A1.5 1.5 0 0 1 10.5 3V3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
@@ -242,72 +245,67 @@
           </div>
 
           <div class="flex items-center gap-1.5 flex-wrap">
-            <button id="btn-filter-fresh" type="button" aria-pressed="false" class="filter-chip-btn" title="仅显示进入共振区 ≤ 3 小时或刚入圈的标的">仅新进 ≤3h</button>
-            <button id="btn-filter-healthy-fr" type="button" aria-pressed="false" class="filter-chip-btn" title="剔除负费率贴水标的，聚焦非负健康费率">非负费率</button>
-            <div class="relative flex-1 sm:w-60 sm:flex-none">
+            <button id="btn-filter-fresh" type="button" aria-pressed="false" class="filter-chip-btn" title="剔除震荡观望区，仅显示趋势与回踩可操作标的">仅可操作</button>
+            <button id="btn-filter-healthy-fr" type="button" aria-pressed="false" class="filter-chip-btn" title="筛选 |4h 费率| ≤ 0.03% 的健康费率标的">健康费率</button>
+            <div class="relative flex-1 sm:w-52 sm:flex-none">
               <svg class="w-3.5 h-3.5 text-[#7f91a8] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.4"/>
                 <path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
               </svg>
-              <input id="symbol-search-input" type="search" aria-label="按合约代号搜索" placeholder="搜索合约代号 (按 / 聚焦)..." class="w-full pl-8 pr-2.5 py-1 text-xs bg-[#0b0e13] border border-[#283446] hover:border-[#3b4d66] rounded-[4px] text-[#f1f5f9] placeholder-[#7f91a8] focus:border-[#3b82f6]">
+              <input id="symbol-search-input" type="search" aria-label="按合约代号搜索" placeholder="搜索标的 (/)..." class="w-full pl-8 pr-2.5 py-1 text-xs bg-[#0b0e13] border border-[#283446] hover:border-[#3b4d66] rounded-[4px] text-[#f1f5f9] placeholder-[#7f91a8] focus:border-[#3b82f6]">
             </div>
-            <button id="btn-reset-filter" type="button" class="px-2.5 py-1 text-xs font-medium text-[#9fb0c5] hover:text-[#f1f5f9] bg-[#151c27] hover:bg-[#1d2736] rounded-[4px] border border-[#283446] hover:border-[#3b4d66] transition-colors shrink-0" title="重置为默认共振区筛选与排序">重置</button>
+            <button id="btn-reset-filter" type="button" class="px-2.5 py-1 text-xs font-medium text-[#9fb0c5] hover:text-[#f1f5f9] bg-[#151c27] hover:bg-[#1d2736] rounded-[4px] border border-[#283446] hover:border-[#3b4d66] transition-colors shrink-0" title="重置为全部核心标的默认排序">重置</button>
           </div>
         </div>
 
-        <!-- Main Candidates Schedule Table -->
-        <div id="candidates-table-scroll" tabindex="0" role="region" aria-label="候选币池数据表格滚动区" class="overflow-x-auto custom-scrollbar">
-          <table id="candidates-table" class="w-full text-left text-xs font-sans relative min-w-[920px]">
+        <!-- Main Watchlist Comparison Table -->
+        <div id="candidates-table-scroll" tabindex="0" role="region" aria-label="核心标的明细数据表格滚动区" class="overflow-x-auto custom-scrollbar">
+          <table id="candidates-table" class="w-full text-left text-xs font-sans relative min-w-[960px]">
             <thead class="sticky-header text-[11px] text-[#9fb0c5] font-sans font-medium">
               <tr>
                 <th scope="col" aria-label="序号" class="py-2 px-2 w-9 text-center sticky-rank-col">#</th>
-                <th scope="col" class="py-2 px-3 sticky-col" style="inset-inline-start: 2.25rem; min-width: 112px; max-width: clamp(112px, 34vw, 190px);">合约标的</th>
-                <th scope="col" class="py-2 px-2.5 whitespace-nowrap col-actions">快捷操作</th>
-                <th scope="col" class="sortable num-col min-w-[116px] text-right" data-sort="price" data-type="number">
+                <th scope="col" class="py-2 px-3 sticky-col" style="inset-inline-start: 2.25rem; min-width: 120px;">核心标的</th>
+                <th scope="col" class="py-2 px-2.5 whitespace-nowrap col-actions">画线入口</th>
+                <th scope="col" class="sortable num-col min-w-[118px] text-right" data-sort="price" data-type="number">
                   <button type="button" class="sort-btn" commandfor="candidates-table" command="--sort">
                     <span>最新价 / 24h分位</span>
                     <span class="sort-icon" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none"><path class="arrow-up" d="M3.5 4.5L6 2L8.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path class="arrow-down" d="M3.5 7.5L6 10L8.5 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
                   </button>
                 </th>
-                <th scope="col" class="sortable num-col min-w-[84px] text-right" data-sort="chg" data-type="number">
+                <th scope="col" class="sortable num-col min-w-[82px] text-right" data-sort="chg" data-type="number">
                   <button type="button" class="sort-btn" commandfor="candidates-table" command="--sort">
                     <span>24h 涨跌</span>
                     <span class="sort-icon" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none"><path class="arrow-up" d="M3.5 4.5L6 2L8.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path class="arrow-down" d="M3.5 7.5L6 10L8.5 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
                   </button>
                 </th>
-                <th scope="col" class="sortable num-col min-w-[92px] text-right border-l border-[#1c2532]" data-sort="mc" data-type="number">
+                <th scope="col" class="py-2 px-2.5 whitespace-nowrap text-right border-l border-[#1c2532]">四周期结构 (15m/1h/4h/1d)</th>
+                <th scope="col" class="sortable num-col min-w-[138px] text-right border-l border-[#1c2532]" data-sort="atr" data-type="number">
                   <button type="button" class="sort-btn" commandfor="candidates-table" command="--sort">
-                    <span>流通市值</span>
+                    <span>1h ATR / 自动保本</span>
                     <span class="sort-icon" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none"><path class="arrow-up" d="M3.5 4.5L6 2L8.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path class="arrow-down" d="M3.5 7.5L6 10L8.5 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
                   </button>
                 </th>
-                <th scope="col" class="sortable num-col min-w-[92px] text-right" data-sort="vol" data-type="number">
+                <th scope="col" class="sortable num-col min-w-[116px] text-right" data-sort="smooth" data-type="number">
+                  <button type="button" class="sort-btn" commandfor="candidates-table" command="--sort">
+                    <span>流畅度 (ADX/ER)</span>
+                    <span class="sort-icon" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none"><path class="arrow-up" d="M3.5 4.5L6 2L8.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path class="arrow-down" d="M3.5 7.5L6 10L8.5 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                  </button>
+                </th>
+                <th scope="col" class="sortable num-col min-w-[92px] text-right border-l border-[#1c2532]" data-sort="vol" data-type="number">
                   <button type="button" class="sort-btn" commandfor="candidates-table" command="--sort">
                     <span>24h 成交额</span>
                     <span class="sort-icon" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none"><path class="arrow-up" d="M3.5 4.5L6 2L8.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path class="arrow-down" d="M3.5 7.5L6 10L8.5 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
                   </button>
                 </th>
-                <th scope="col" class="sortable num-col min-w-[84px] text-right" data-sort="tr" data-type="number">
-                  <button type="button" class="sort-btn" commandfor="candidates-table" command="--sort">
-                    <span>换手倍数</span>
-                    <span class="sort-icon" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none"><path class="arrow-up" d="M3.5 4.5L6 2L8.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path class="arrow-down" d="M3.5 7.5L6 10L8.5 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-                  </button>
-                </th>
-                <th scope="col" class="sortable num-col min-w-[116px] text-right border-l border-[#1c2532]" data-sort="fr" data-type="number">
+                <th scope="col" class="sortable num-col min-w-[112px] text-right" data-sort="fr" data-type="number">
                   <button type="button" class="sort-btn" commandfor="candidates-table" command="--sort">
                     <span>4h 折算资费</span>
                     <span class="sort-icon" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none"><path class="arrow-up" d="M3.5 4.5L6 2L8.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path class="arrow-down" d="M3.5 7.5L6 10L8.5 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
                   </button>
                 </th>
-                <th scope="col" class="sortable num-col col-ema text-right" data-sort="ema" data-type="number">
+                <th scope="col" class="sortable num-col min-w-[100px] text-right border-l border-[#1c2532]" data-sort="duration" data-type="number">
                   <button type="button" class="sort-btn" commandfor="candidates-table" command="--sort">
-                    <span>1h EMA 趋势</span>
-                    <span class="sort-icon" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none"><path class="arrow-up" d="M3.5 4.5L6 2L8.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path class="arrow-down" d="M3.5 7.5L6 10L8.5 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-                  </button>
-                </th>
-                <th scope="col" class="sortable num-col min-w-[110px] text-right border-l border-[#1c2532]" data-sort="duration" data-type="number">
-                  <button type="button" class="sort-btn" commandfor="candidates-table" command="--sort">
-                    <span>共振驻留</span>
+                    <span>状态驻留</span>
                     <span class="sort-icon" aria-hidden="true"><svg viewBox="0 0 12 12" width="12" height="12" fill="none"><path class="arrow-up" d="M3.5 4.5L6 2L8.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path class="arrow-down" d="M3.5 7.5L6 10L8.5 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
                   </button>
                 </th>
@@ -315,7 +313,7 @@
             </thead>
             <tbody id="candidate-table-body" class="divide-y divide-[#1c2532] text-[#f1f5f9]">
               <tr>
-                <td colspan="11" class="py-16 text-center text-[#9fb0c5] font-sans text-xs">正在同步候选币池快照...</td>
+                <td colspan="11" class="py-16 text-center text-[#9fb0c5] font-sans text-xs">正在同步核心观察池快照...</td>
               </tr>
             </tbody>
           </table>
@@ -328,10 +326,9 @@
             <span class="candidates-footer-key-item"><kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">c</kbd><span>复制</span></span>
             <span class="candidates-footer-key-item"><kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">/</kbd><span>搜索</span></span>
             <span class="candidates-footer-key-item"><kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">1</kbd>-<kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">5</kbd><span>切区</span></span>
-            <span class="candidates-footer-key-item"><kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">←</kbd>/<kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">→</kbd><span>切币</span></span>
             <span class="candidates-footer-key-item"><kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">Esc</kbd><span>重置/关闭</span></span>
           </div>
-          <span class="font-sans shrink-0">CMC Pro 流通市值 <span class="font-mono tabular-nums">&lt; $30M</span> · 币安 USDⓈ-M 永续合约</span>
+          <span class="font-sans shrink-0"><span class="font-mono tabular-nums">15m</span> 双向突破入场 · <span class="font-mono tabular-nums">1h</span> 破线止损 · <span class="font-mono tabular-nums">1h ATR</span> 动态保本</span>
         </footer>
       </section>
     </main>

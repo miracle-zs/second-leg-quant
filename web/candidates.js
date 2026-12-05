@@ -8,7 +8,6 @@
     escapeHtml,
     isFiniteNum,
     getTvSymbol,
-    getConfig,
     ensureConfig,
     fetchJsonWithTimeout,
     formatBeijingTime,
@@ -22,11 +21,12 @@
   } = Common;
 
   const {
-    DEFAULT_HIGH_TURNOVER_THRESHOLD,
     isValidFundingIntervalHours,
     classifyCandidate,
     getSortMetric,
     updateKpiCards: renderKpiCards,
+    renderCockpitCards,
+    syncCockpitCardPrice,
     renderTableRows,
     syncRowDom,
     applySortOrder: renderSortOrder,
@@ -38,14 +38,14 @@
   } = Render;
 
   const ZONE_NAMES = {
-    resonance: '顺势高换手共振区',
-    neg_fr: '负费率贴水区',
-    high_tr: '巨量高换手区',
-    ema_bull: '1h EMA 顺势区',
-    all: '全量候选底池',
+    all: '全部核心标的',
+    trend_long: '流畅多头区',
+    trend_short: '流畅空头区',
+    pullback: '回踩蓄势区',
+    range: '震荡观望区',
   };
-  const UI_STATE_KEY = 'slq_candidates_ui_state';
-  const VALID_SORT_COLS = new Set(['price', 'chg', 'mc', 'vol', 'tr', 'fr', 'ema', 'duration']);
+  const UI_STATE_KEY = 'slq_watchlist_ui_state_v4';
+  const VALID_SORT_COLS = new Set(['price', 'chg', 'atr', 'smooth', 'vol', 'fr', 'duration']);
   const VALID_BAR_COUNTS = KlineModal ? KlineModal.VALID_BAR_COUNTS : new Set([60, 120, 168]);
   const POLL_INTERVAL_MS = 60000;
   const VERSION_CHECK_INTERVAL_MS = 30000;
@@ -60,7 +60,7 @@
 
   let currentVersion = null;
   let lastEtag = null;
-  let currentZone = 'resonance';
+  let currentZone = 'all';
   let searchQuery = '';
   let onlyFreshResonance = false;
   let onlyHealthyFunding = false;
@@ -68,10 +68,9 @@
   let sortColumn = null;
   let sortAsc = true;
   let modalVisibleBars = 120;
-  let highTurnoverThreshold = DEFAULT_HIGH_TURNOVER_THRESHOLD;
   let hiddenOrderDirty = false;
   let hasLoadedSnapshotOnce = false;
-  let prevResonanceSyms = new Set();
+  let prevRegimeMap = new Map();
 
   let pollController = null;
   let snapshotController = null;
@@ -83,7 +82,6 @@
   let activeSnapshotFetchId = 0;
   let lastSyncActivityAt = 0;
   const syncBadgeCache = { className: '', html: '' };
-  let toastTimer = null;
   let resizeRafId = null;
   let prefersReducedMotion = false;
   if (typeof window.matchMedia === 'function') {
@@ -134,15 +132,9 @@
       if (typeof saved.currentZone === 'string' && Object.hasOwn(ZONE_NAMES, saved.currentZone)) {
         currentZone = saved.currentZone;
       }
-      if (typeof saved.searchQuery === 'string') {
-        searchQuery = saved.searchQuery;
-      }
-      if (typeof saved.onlyFreshResonance === 'boolean') {
-        onlyFreshResonance = saved.onlyFreshResonance;
-      }
-      if (typeof saved.onlyHealthyFunding === 'boolean') {
-        onlyHealthyFunding = saved.onlyHealthyFunding;
-      }
+      if (typeof saved.searchQuery === 'string') searchQuery = saved.searchQuery;
+      if (typeof saved.onlyFreshResonance === 'boolean') onlyFreshResonance = saved.onlyFreshResonance;
+      if (typeof saved.onlyHealthyFunding === 'boolean') onlyHealthyFunding = saved.onlyHealthyFunding;
       if (typeof saved.sortColumn === 'string' && VALID_SORT_COLS.has(saved.sortColumn)) {
         sortColumn = saved.sortColumn;
         sortAsc = Boolean(saved.sortAsc);
@@ -154,8 +146,8 @@
       console.warn('Corrupt UI state in sessionStorage; clearing:', err);
       try {
         sessionStorage.removeItem(UI_STATE_KEY);
-      } catch (removeErr) {
-        console.warn('Failed to clear corrupt UI state from sessionStorage:', removeErr);
+      } catch (_ignore) {
+        /* noop */
       }
     }
   }
@@ -171,6 +163,7 @@
   const healthyFrFilterBtn = document.getElementById('btn-filter-healthy-fr');
   const resetBtn = document.getElementById('btn-reset-filter');
   const kpiCards = document.querySelectorAll('.kpi-card');
+  const cockpitGrid = document.getElementById('watchlist-cockpit-grid');
   const tableScrollEl = document.getElementById('candidates-table-scroll');
   const tableFooterEl = document.getElementById('candidates-table-footer');
   const candidatesTable = document.getElementById('candidates-table');
@@ -185,48 +178,36 @@
   const closeDrawerBtn = document.getElementById('btn-close-drawer');
 
   const kpiEls = {
-    resCount: document.getElementById('kpi-resonance-count'),
-    resSub: document.getElementById('kpi-resonance-sub'),
-    resSample: document.getElementById('kpi-resonance-sample'),
-    resPct: document.getElementById('kpi-resonance-pct'),
-    resBar: document.getElementById('kpi-resonance-bar'),
-    negCount: document.getElementById('kpi-neg-fr-count'),
-    negSample: document.getElementById('kpi-neg-fr-sample'),
-    negPct: document.getElementById('kpi-neg-fr-pct'),
-    negBar: document.getElementById('kpi-neg-fr-bar'),
-    highTrCount: document.getElementById('kpi-high-tr-count'),
-    highTrSub: document.getElementById('kpi-high-tr-sub'),
-    highTrSample: document.getElementById('kpi-high-tr-sample'),
-    highTrPct: document.getElementById('kpi-high-tr-pct'),
-    highTrBar: document.getElementById('kpi-high-tr-bar'),
-    emaBullCount: document.getElementById('kpi-ema-bull-count'),
-    emaBullSample: document.getElementById('kpi-ema-bull-sample'),
-    emaBullPct: document.getElementById('kpi-ema-bull-pct'),
-    emaBullBar: document.getElementById('kpi-ema-bull-bar'),
     allCount: document.getElementById('kpi-all-count'),
     allSub: document.getElementById('kpi-all-sub'),
     allSample: document.getElementById('kpi-all-sample'),
     allBar: document.getElementById('kpi-all-bar'),
+    longCount: document.getElementById('kpi-long-count'),
+    longPct: document.getElementById('kpi-long-pct'),
+    longSample: document.getElementById('kpi-long-sample'),
+    longBar: document.getElementById('kpi-long-bar'),
+    shortCount: document.getElementById('kpi-short-count'),
+    shortPct: document.getElementById('kpi-short-pct'),
+    shortSample: document.getElementById('kpi-short-sample'),
+    shortBar: document.getElementById('kpi-short-bar'),
+    pullbackCount: document.getElementById('kpi-pullback-count'),
+    pullbackPct: document.getElementById('kpi-pullback-pct'),
+    pullbackSample: document.getElementById('kpi-pullback-sample'),
+    pullbackBar: document.getElementById('kpi-pullback-bar'),
+    rangeCount: document.getElementById('kpi-range-count'),
+    rangePct: document.getElementById('kpi-range-pct'),
+    rangeSample: document.getElementById('kpi-range-sample'),
+    rangeBar: document.getElementById('kpi-range-bar'),
   };
-
-  function resolveHighTurnoverThreshold() {
-    const val = getConfig().high_turnover_threshold;
-    highTurnoverThreshold = (isFiniteNum(val) && Number(val) > 0)
-      ? Number(val)
-      : DEFAULT_HIGH_TURNOVER_THRESHOLD;
-    return highTurnoverThreshold;
-  }
 
   let sortBinding = null;
 
   function syncSortAria() {
-    if (sortBinding) {
-      sortBinding.syncAria(sortColumn, sortAsc);
-    }
+    if (sortBinding) sortBinding.syncAria(sortColumn, sortAsc);
   }
 
   function updateKpiCards(list) {
-    return renderKpiCards(kpiEls, list, highTurnoverThreshold);
+    return renderKpiCards(kpiEls, list);
   }
 
   function applySortOrder() {
@@ -240,12 +221,8 @@
   }
 
   function syncFilterToggleButtons() {
-    if (freshFilterBtn) {
-      freshFilterBtn.setAttribute('aria-pressed', onlyFreshResonance ? 'true' : 'false');
-    }
-    if (healthyFrFilterBtn) {
-      healthyFrFilterBtn.setAttribute('aria-pressed', onlyHealthyFunding ? 'true' : 'false');
-    }
+    if (freshFilterBtn) freshFilterBtn.setAttribute('aria-pressed', onlyFreshResonance ? 'true' : 'false');
+    if (healthyFrFilterBtn) healthyFrFilterBtn.setAttribute('aria-pressed', onlyHealthyFunding ? 'true' : 'false');
   }
 
   function syncRowSelection(sym, opts) {
@@ -261,7 +238,7 @@
   }
 
   function applyFilter({ forceSort = false } = {}) {
-    let visibleCount = 0;
+    const visibleList = [];
     let anyShownFromHidden = false;
     for (let i = 0; i < candidatesState.length; i += 1) {
       const c = candidatesState[i];
@@ -276,15 +253,10 @@
       if (shouldShow) {
         if (wasHidden) anyShownFromHidden = true;
         if (refs.dirty) {
-          syncRowDom(c, refs, {
-            prevRes: !c.is_resonance,
-            prevNegFr: !c.is_neg_funding,
-            prefersReducedMotion,
-            highTurnoverThreshold,
-          });
+          syncRowDom(c, refs, { prefersReducedMotion });
         }
-        visibleCount += 1;
-        setIfChanged(refs.rankEl, 'textContent', String(visibleCount));
+        visibleList.push(c);
+        setIfChanged(refs.rankEl, 'textContent', String(visibleList.length));
       }
     }
 
@@ -292,11 +264,12 @@
       applySortOrder();
     }
 
+    renderCockpitCards(cockpitGrid, visibleList);
+
+    const visibleCount = visibleList.length;
     setIfChanged(countBadge, 'textContent', `${visibleCount} / ${candidatesState.length} 标的`);
     setIfChanged(batchCopyLabelEl, 'textContent', `复制 TV 自选 (${visibleCount})`);
-    setIfChanged(batchCopyBtn, 'title', `复制当前筛选生效的 ${visibleCount} 个标的代码，在 TradingView 自选列表粘贴即可批量添加`);
     setIfChanged(batchExportLabelEl, 'textContent', `导出 .txt (${visibleCount})`);
-    setIfChanged(batchExportBtn, 'title', `导出当前筛选生效的 ${visibleCount} 个标的 .txt 文件以导入 TradingView 自选列表`);
 
     syncEmptySearchState(document, visibleCount, candidatesState.length);
     if (selectedSymbol) {
@@ -359,14 +332,12 @@
     }
   }
 
-  function notifyNewResonanceSymbols(list) {
-    const { currentSet, entered } = collectNewlyEnteredResonance(list, prevResonanceSyms, hasLoadedSnapshotOnce);
+  function notifyRegimeTransitions(list) {
+    const { currentSet, entered } = collectNewlyEnteredResonance(list, prevRegimeMap, hasLoadedSnapshotOnce);
     if (entered.length > 0) {
-      const preview = entered.slice(0, 3).join('、');
-      const extra = entered.length > 3 ? ` 等 ${entered.length} 个标的` : '';
-      showToast(`新进顺势共振: ${preview}${extra}`);
+      showToast(`趋势切换: ${entered.slice(0, 3).join('、')}`);
     }
-    prevResonanceSyms = currentSet;
+    prevRegimeMap = currentSet;
     hasLoadedSnapshotOnce = true;
     return entered;
   }
@@ -410,21 +381,14 @@
 
       const tickMap = new Map();
       tickers.forEach((t) => {
-        if (!t || typeof t.symbol !== 'string' || !t.symbol) {
-          throw new Error('Malformed ticker24hr item missing symbol');
-        }
-        if (rowRefsBySym.has(t.symbol)) tickMap.set(t.symbol, t);
+        if (t && typeof t.symbol === 'string' && rowRefsBySym.has(t.symbol)) tickMap.set(t.symbol, t);
       });
       const premMap = new Map();
       premiums.forEach((p) => {
-        if (!p || typeof p.symbol !== 'string' || !p.symbol) {
-          throw new Error('Malformed premiumIndex item missing symbol');
-        }
-        if (rowRefsBySym.has(p.symbol)) premMap.set(p.symbol, p);
+        if (p && typeof p.symbol === 'string' && rowRefsBySym.has(p.symbol)) premMap.set(p.symbol, p);
       });
 
       let sortMetricChanged = false;
-      let anyClassChanged = false;
       const flashBudget = { count: 0 };
 
       candidatesState.forEach((c) => {
@@ -433,25 +397,14 @@
         const t = tickMap.get(sym);
         const pr = premMap.get(sym);
         const prevSortVal = sortColumn ? getSortMetric(c, sortColumn) : NaN;
-        const prevRes = c.is_resonance;
-        const prevHighTr = c.is_high_turnover;
-        const prevNegFr = c.is_neg_funding;
-        const oldPrice = applyLiveTickerToCandidate(c, t, pr, prevPriceBySym, highTurnoverThreshold);
+        const oldPrice = applyLiveTickerToCandidate(c, t, pr, prevPriceBySym);
         if (sortColumn && !sortMetricChanged) {
           const nextSortVal = getSortMetric(c, sortColumn);
-          const prevOk = Number.isFinite(prevSortVal);
-          const nextOk = Number.isFinite(nextSortVal);
-          if (prevOk !== nextOk || (prevOk && prevSortVal !== nextSortVal)) {
+          if (Number.isFinite(prevSortVal) !== Number.isFinite(nextSortVal) || prevSortVal !== nextSortVal) {
             sortMetricChanged = true;
           }
         }
-        const classChanged = (
-          prevRes !== c.is_resonance ||
-          prevHighTr !== c.is_high_turnover ||
-          prevNegFr !== c.is_neg_funding
-        );
-        if (classChanged) anyClassChanged = true;
-
+        syncCockpitCardPrice(cockpitGrid, c);
         const isRowHidden = Boolean(refs && refs.rowEl && refs.rowEl.style.display === 'none');
         if (refs) {
           if (isRowHidden) {
@@ -460,11 +413,8 @@
             syncRowDom(c, refs, {
               animatePrice: true,
               prevPrice: oldPrice,
-              prevRes,
-              prevNegFr,
               flashBudget,
               prefersReducedMotion,
-              highTurnoverThreshold,
             });
           }
         }
@@ -474,28 +424,16 @@
       if (tickerSyncedEl) {
         const syncedStr = formatBeijingTime(lastSyncActivityAt, { format: 'time' });
         setIfChanged(tickerSyncedEl, 'textContent', `行情: ${syncedStr}`);
-        setIfChanged(tickerSyncedEl, 'title', `币安行情最后同步时间: ${syncedStr} (北京时间)`);
       }
       updateSyncStatusBadge('ok', '币安 60s 轮询');
-
       updateKpiCards(candidatesState);
-      const needsSort = Boolean(sortColumn && sortMetricChanged);
-      if (anyClassChanged) {
-        applyFilter({ forceSort: needsSort });
-      } else if (needsSort) {
-        applySortOrder();
-      }
-      const enteredResonance = notifyNewResonanceSymbols(candidatesState);
-      if (manual && enteredResonance.length === 0) {
-        showToast(`已同步最新行情 (${candidatesState.length} 标的)`);
-      }
+      if (sortColumn && sortMetricChanged) applySortOrder();
+      if (manual) showToast(`已同步最新行情 (${candidatesState.length} 标的)`);
     } catch (e) {
       if (e.name !== 'AbortError') {
         console.warn('Binance pool sync error:', e);
         updateSyncStatusBadge('warn', '币安轮询异常');
-        if (manual) {
-          showToast(`行情刷新失败: ${e.message || '网络异常'}`);
-        }
+        if (manual) showToast(`行情刷新失败: ${e.message || '网络异常'}`);
       }
     } finally {
       if (fetchId === activeFetchId) {
@@ -513,15 +451,6 @@
     const headers = {};
     if (!force && lastEtag) headers['If-None-Match'] = lastEtag;
 
-    const existingRetryBtn = typeof document !== 'undefined' && typeof document.getElementById === 'function'
-      ? document.getElementById('btn-retry-candidates')
-      : null;
-    const retryHadFocus = Boolean(existingRetryBtn && typeof document !== 'undefined' && document.activeElement === existingRetryBtn);
-    if (existingRetryBtn) {
-      existingRetryBtn.disabled = true;
-      existingRetryBtn.setAttribute('aria-busy', 'true');
-      existingRetryBtn.textContent = '正在重试...';
-    }
     setButtonBusy(syncBtn, true);
     let handedOffToSync = false;
 
@@ -535,7 +464,6 @@
         ),
       ]);
       if (fetchId !== activeSnapshotFetchId) return false;
-      resolveHighTurnoverThreshold();
       if (notModified) return false;
       if (etag) lastEtag = etag;
       if (!payload || !Array.isArray(payload.candidates) || typeof payload.updated_at !== 'string' || !payload.updated_at.trim()) {
@@ -547,9 +475,8 @@
       if (poolUpdatedEl) {
         const fullBeijing = formatBeijingTime(currentVersion, { suffix: ' (北京时间)' });
         const shortUpdated = fullBeijing.replace(/^\d{4}-/, '');
-        setIfChanged(poolUpdatedEl, 'textContent', `底池: ${shortUpdated}`);
-        setIfChanged(poolUpdatedEl, 'title', `底池扫描时间: ${fullBeijing}`);
-        setIfChanged(poolUpdatedEl, 'className', 'px-2 py-0.5 font-sans tabular-nums text-[#9fb0c5] bg-[#10151d] inline-flex items-center flex-1 sm:flex-none');
+        setIfChanged(poolUpdatedEl, 'textContent', `快照: ${shortUpdated}`);
+        setIfChanged(poolUpdatedEl, 'title', `观察池扫描时间: ${fullBeijing}`);
       }
 
       const optionalNumericFields = [
@@ -557,19 +484,22 @@
         'high_24h',
         'low_24h',
         'price_chg_24h',
-        'market_cap_usd',
         'volume_24h_usd',
-        'turnover_ratio',
-        'circulating_supply',
-        'multiplier',
+        'open_interest',
+        'open_interest_usd',
         'funding_interval_hours',
         'funding_rate_pct',
         'funding_rate_4h_pct',
-        'ema5',
-        'ema10',
-        'ema_spread_pct',
-        'resonance_duration_hours',
-        'overflow_days_left',
+        'atr_1h',
+        'atr_1h_pct',
+        'atr_15m_pct',
+        'atr_activation_pct',
+        'atr_lock_pct',
+        'adx_1h',
+        'er_1h',
+        'wick_ratio_1h',
+        'smoothness_score',
+        'regime_duration_hours',
       ];
       candidatesState = payload.candidates.map((raw, idx) => {
         if (!raw || typeof raw !== 'object' || typeof raw.symbol !== 'string' || !raw.symbol.trim()) {
@@ -583,20 +513,19 @@
         }
         const copy = { ...raw, symbol: raw.symbol.trim(), originalOrder: idx };
         if (copy.funding_interval_hours !== undefined && copy.funding_interval_hours !== null && !isValidFundingIntervalHours(copy.funding_interval_hours)) {
-          console.warn(`Invalid funding_interval_hours for ${copy.symbol}:`, copy.funding_interval_hours);
           copy.funding_interval_hours = null;
           copy.funding_rate_4h_pct = null;
         }
-        classifyCandidate(copy, highTurnoverThreshold);
+        classifyCandidate(copy);
         if (isFiniteNum(copy.price)) prevPriceBySym.set(copy.symbol, copy.price);
         return copy;
       });
 
-      renderTableRows(tableBody, candidatesState, rowRefsBySym, highTurnoverThreshold);
+      renderTableRows(tableBody, candidatesState, rowRefsBySym);
       updateKpiCards(candidatesState);
       applyFilter();
       if (sortColumn) applySortOrder();
-      notifyNewResonanceSymbols(candidatesState);
+      notifyRegimeTransitions(candidatesState);
       updateTableScrollMaxHeight();
       if (pollingActive) versionScheduler.schedule();
       if (candidatesState.length > 0) {
@@ -605,41 +534,25 @@
       } else {
         updateSyncStatusBadge('ok', '币安 60s 轮询');
         if (pollingActive) pollScheduler.schedule();
-        if (manual) {
-          showToast('当前候选底池暂无符合策略标的');
-        }
       }
       return true;
     } catch (err) {
       if (err && err.name === 'AbortError') return false;
       if (fetchId !== activeSnapshotFetchId) return false;
-      console.error('Failed to load candidate pool:', err);
+      console.error('Failed to load watchlist snapshot:', err);
       if (candidatesState.length > 0) {
-        updateSyncStatusBadge('warn', '底池更新异常');
-        showToast('底池快照更新失败，已保留当前数据');
+        updateSyncStatusBadge('warn', '快照更新异常');
+        showToast('快照更新失败，已保留当前数据');
       } else {
-        if (poolUpdatedEl) {
-          poolUpdatedEl.textContent = '候选池加载失败';
-          poolUpdatedEl.className = 'px-2 py-0.5 font-sans text-[#f8717e] bg-[#f25565]/10 inline-flex items-center flex-1 sm:flex-none';
-        }
+        if (poolUpdatedEl) poolUpdatedEl.textContent = '快照加载失败';
         if (tableBody) {
-          tableBody.innerHTML = `<tr><td colspan="11" class="py-14 text-center font-sans text-xs"><div class="text-[#f8717e]">候选币池读取失败 (${escapeHtml(err.message)})，请检查后台 API 服务是否在线。</div><button type="button" id="btn-retry-candidates" class="retry-candidates-btn px-3 py-1.5 bg-[#151c27] hover:bg-[#1d2736] text-[#f1f5f9] rounded-[4px] border border-[#324055] text-xs font-medium inline-flex items-center transition-colors">立即重试</button></td></tr>`;
-          if (retryHadFocus) {
-            const nextRetryBtn = typeof document !== 'undefined' && typeof document.getElementById === 'function'
-              ? document.getElementById('btn-retry-candidates')
-              : null;
-            focusSafely(nextRetryBtn);
-          }
+          tableBody.innerHTML = `<tr><td colspan="11" class="py-14 text-center font-sans text-xs"><div class="text-[#f8717e]">观察池读取失败 (${escapeHtml(err.message)})，请检查后台 API 服务是否在线。</div><button type="button" id="btn-retry-candidates" class="retry-candidates-btn px-3 py-1.5 bg-[#151c27] hover:bg-[#1d2736] text-[#f1f5f9] rounded-[4px] border border-[#324055] text-xs font-medium inline-flex items-center transition-colors">立即重试</button></td></tr>`;
         }
       }
       return false;
     } finally {
-      if (snapshotController === controller) {
-        snapshotController = null;
-      }
-      if (fetchId === activeSnapshotFetchId && !handedOffToSync) {
-        setButtonBusy(syncBtn, false);
-      }
+      if (snapshotController === controller) snapshotController = null;
+      if (fetchId === activeSnapshotFetchId && !handedOffToSync) setButtonBusy(syncBtn, false);
     }
   }
 
@@ -666,14 +579,9 @@
       } catch (err) {
         if (err && err.name === 'AbortError') return false;
         console.warn('Candidate version check failed:', err);
-        if (candidatesState.length > 0) {
-          updateSyncStatusBadge('warn', '版本检查异常');
-        }
         return false;
       } finally {
-        if (versionController === controller) {
-          versionController = null;
-        }
+        if (versionController === controller) versionController = null;
         versionCheckInFlight = null;
       }
     })();
@@ -710,15 +618,6 @@
     syncSortAria();
     saveUiState();
     applySortOrder();
-    if (sortStatusEl) {
-      const label = th.textContent ? th.textContent.trim() : col;
-      const visibleCount = getVisibleCandidates().length;
-      if (sortColumn === null) {
-        sortStatusEl.textContent = `已恢复 ${label} 默认排序，当前显示 ${visibleCount} 个标的`;
-      } else {
-        sortStatusEl.textContent = `已按 ${label} ${sortAsc ? '升序' : '降序'}排列，当前显示 ${visibleCount} 个标的`;
-      }
-    }
   }
 
   const debouncedApplyFilter = debounce(() => {
@@ -736,10 +635,9 @@
     sortColumn = null;
     sortAsc = true;
     syncSortAria();
-    switchZone('resonance', { forceSort: true });
+    switchZone('all', { forceSort: true });
     if (sortStatusEl) {
-      const visibleCount = getVisibleCandidates().length;
-      sortStatusEl.textContent = `已重置为默认共振区筛选，当前显示 ${visibleCount} 个标的`;
+      sortStatusEl.textContent = `已重置为全部核心标的，当前显示 ${getVisibleCandidates().length} 个标的`;
     }
   }
 
@@ -768,10 +666,7 @@
     });
   });
 
-  if (resetBtn) {
-    resetBtn.addEventListener('click', resetFiltersToDefault);
-  }
-
+  if (resetBtn) resetBtn.addEventListener('click', resetFiltersToDefault);
   if (searchInput) {
     searchInput.addEventListener('input', (e) => {
       searchQuery = e.target.value;
@@ -811,17 +706,9 @@
     });
   }
 
-  const supportsInvokerCommands = typeof HTMLButtonElement !== 'undefined' && 'commandForElement' in HTMLButtonElement.prototype;
-  const sortRoot = (
-    candidatesTable &&
-    typeof candidatesTable.querySelectorAll === 'function' &&
-    (supportsInvokerCommands || candidatesTable.querySelectorAll('th.sortable').length > 0)
-  )
-    ? candidatesTable
-    : document;
-  sortBinding = bindSortButtons(sortRoot, triggerHeaderSort);
+  sortBinding = bindSortButtons(candidatesTable || document, triggerHeaderSort);
 
-  function openCandidateChartModal(sym, tvSym, triggerEl) {
+  function openCandidateChartModal(sym, tvSym, triggerEl, requestedInterval) {
     if (!KlineModal) return;
     selectedSymbol = sym;
     syncRowSelection(sym);
@@ -832,6 +719,10 @@
     }
     const candidate = candidatesState.find((c) => c.symbol === sym) || null;
     KlineModal.open(sym, tvSym, triggerEl, candidate ? { type: 'candidate', candidate } : undefined);
+    if (requestedInterval) {
+      const ivBtn = document.querySelector(`.modal-interval-btn[data-interval="${requestedInterval}"]`);
+      if (ivBtn) ivBtn.click();
+    }
   }
 
   function navigateModalSymbol(delta) {
@@ -845,33 +736,38 @@
     openCandidateChartModal(nextItem.symbol, getTvSymbol(nextItem.symbol));
   }
 
+  if (cockpitGrid) {
+    cockpitGrid.addEventListener('click', (e) => {
+      const previewBtn = e.target.closest('.btn-preview-kline');
+      if (!previewBtn) return;
+      e.stopPropagation();
+      const sym = previewBtn.getAttribute('data-sym');
+      const tvSym = previewBtn.getAttribute('data-tv-sym');
+      const interval = previewBtn.getAttribute('data-interval') || undefined;
+      if (sym && tvSym) openCandidateChartModal(sym, tvSym, previewBtn, interval);
+    });
+  }
+
   if (tableBody) {
     tableBody.addEventListener('click', async (e) => {
-      const retryBtn = e.target.closest('#btn-retry-candidates');
-      if (retryBtn) {
+      if (e.target.closest('#btn-retry-candidates')) {
         e.stopPropagation();
         loadCandidateSnapshot({ force: true, manual: true });
         return;
       }
-
-      const emptyResetBtn = e.target.closest('#btn-empty-reset-filter');
-      if (emptyResetBtn) {
+      if (e.target.closest('#btn-empty-reset-filter')) {
         e.stopPropagation();
         resetFiltersToDefault();
         return;
       }
-
       const previewBtn = e.target.closest('.btn-preview-kline');
       if (previewBtn) {
         e.stopPropagation();
         const sym = previewBtn.getAttribute('data-sym');
         const tvSym = previewBtn.getAttribute('data-tv-sym');
-        if (sym && tvSym) {
-          openCandidateChartModal(sym, tvSym, previewBtn);
-        }
+        if (sym && tvSym) openCandidateChartModal(sym, tvSym, previewBtn);
         return;
       }
-
       const copyBtn = e.target.closest('.btn-copy-sym');
       if (copyBtn) {
         e.stopPropagation();
@@ -893,16 +789,12 @@
         }
         return;
       }
-
       if (e.target.closest('a, button')) return;
       const row = e.target.closest('tr.candidate-row');
       if (row) {
         const sym = row.getAttribute('data-sym');
         const tvSym = row.getAttribute('data-tv-sym');
-        if (sym && tvSym) {
-          const triggerEl = row.querySelector('.btn-preview-kline');
-          openCandidateChartModal(sym, tvSym, triggerEl);
-        }
+        if (sym && tvSym) openCandidateChartModal(sym, tvSym, row.querySelector('.btn-preview-kline'));
       }
     });
   }
@@ -916,16 +808,11 @@
       return;
     }
     const rect = tableScrollEl.getBoundingClientRect();
-    const footerEl = tableFooterEl || (typeof document.getElementById === 'function' ? document.getElementById('candidates-table-footer') : null);
-    const footerHeight = footerEl && typeof footerEl.offsetHeight === 'number' && footerEl.offsetHeight > 0
-      ? footerEl.offsetHeight
-      : 40;
-    const bottomReserve = footerHeight + 16;
-    const available = Math.floor(vh - rect.top - bottomReserve);
-    const nextMax = `${Math.max(320, available)}px`;
-    if (tableScrollEl.style.maxHeight !== nextMax) {
-      tableScrollEl.style.maxHeight = nextMax;
-    }
+    const footerEl = tableFooterEl || document.getElementById('candidates-table-footer');
+    const footerHeight = footerEl && footerEl.offsetHeight > 0 ? footerEl.offsetHeight : 40;
+    const available = Math.floor(vh - rect.top - footerHeight - 16);
+    const nextMax = `${Math.max(240, available)}px`;
+    if (tableScrollEl.style.maxHeight !== nextMax) tableScrollEl.style.maxHeight = nextMax;
   }
 
   function scheduleTableScrollResize() {
@@ -944,19 +831,13 @@
     if (!tvDrawer) return;
     const wasOpen = !tvDrawer.classList.contains('hidden');
     tvDrawer.classList.toggle('hidden', !open);
-    if (toggleDrawerBtn) {
-      toggleDrawerBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    }
-    if (!open && wasOpen && restoreFocus) {
-      focusSafely(toggleDrawerBtn);
-    }
+    if (toggleDrawerBtn) toggleDrawerBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (!open && wasOpen && restoreFocus) focusSafely(toggleDrawerBtn);
     updateTableScrollMaxHeight();
   }
 
   if (toggleDrawerBtn && tvDrawer) {
-    toggleDrawerBtn.addEventListener('click', () => {
-      setDrawerOpen(tvDrawer.classList.contains('hidden'));
-    });
+    toggleDrawerBtn.addEventListener('click', () => setDrawerOpen(tvDrawer.classList.contains('hidden')));
   }
   if (closeDrawerBtn && tvDrawer) {
     closeDrawerBtn.addEventListener('click', () => setDrawerOpen(false, { restoreFocus: true }));
@@ -966,18 +847,10 @@
     const activeEl = document.activeElement;
     const activeTag = activeEl ? activeEl.tagName : '';
     const isEditableActive = Boolean(
-      activeEl && (
-        activeTag === 'INPUT' ||
-        activeTag === 'TEXTAREA' ||
-        activeTag === 'SELECT' ||
-        activeEl.isContentEditable
-      )
+      activeEl && (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT' || activeEl.isContentEditable)
     );
     const hasModifier = Boolean(e.ctrlKey || e.metaKey || e.altKey);
-
-    if (KlineModal && KlineModal.isOpen()) {
-      return;
-    }
+    if (KlineModal && KlineModal.isOpen()) return;
 
     if (e.key === 'Escape') {
       if (tvDrawer && !tvDrawer.classList.contains('hidden')) {
@@ -989,7 +862,7 @@
         searchInput.blur();
         saveUiState();
         applyFilter();
-      } else if (currentZone !== 'resonance' || sortColumn !== null || onlyFreshResonance || onlyHealthyFunding) {
+      } else if (currentZone !== 'all' || sortColumn !== null || onlyFreshResonance || onlyHealthyFunding) {
         resetFiltersToDefault();
       } else if (selectedSymbol) {
         selectedSymbol = null;
@@ -1002,11 +875,11 @@
       const isInteractiveFocused = Boolean(
         activeEl && typeof activeEl.closest === 'function' && activeEl.closest('button, a, [role="button"], [tabindex]')
       );
-      if (e.key === '1') switchZone('resonance');
-      else if (e.key === '2') switchZone('neg_fr');
-      else if (e.key === '3') switchZone('high_tr');
-      else if (e.key === '4') switchZone('ema_bull');
-      else if (e.key === '5') switchZone('all');
+      if (e.key === '1') switchZone('all');
+      else if (e.key === '2') switchZone('trend_long');
+      else if (e.key === '3') switchZone('trend_short');
+      else if (e.key === '4') switchZone('pullback');
+      else if (e.key === '5') switchZone('range');
       else if (e.key === 'ArrowDown' || e.key === 'j' || e.key === 'ArrowUp' || e.key === 'k') {
         if (tvDrawer && !tvDrawer.classList.contains('hidden')) return;
         const visible = getVisibleCandidates();
@@ -1022,8 +895,7 @@
       } else if (e.key === 'Enter' && selectedSymbol && !isInteractiveFocused) {
         e.preventDefault();
         const refs = rowRefsBySym.get(selectedSymbol);
-        const triggerEl = refs && refs.rowEl ? refs.rowEl.querySelector('.btn-preview-kline') : null;
-        openCandidateChartModal(selectedSymbol, getTvSymbol(selectedSymbol), triggerEl);
+        openCandidateChartModal(selectedSymbol, getTvSymbol(selectedSymbol), refs && refs.rowEl ? refs.rowEl.querySelector('.btn-preview-kline') : null);
       } else if ((e.key === 'c' || e.key === 'C') && selectedSymbol) {
         const tvSym = getTvSymbol(selectedSymbol);
         copyText(tvSym, `已复制: ${tvSym}`);
@@ -1053,18 +925,9 @@
       resizeRafId = null;
     }
     activeFetchId += 1;
-    if (pollController) {
-      pollController.abort();
-      pollController = null;
-    }
-    if (snapshotController) {
-      snapshotController.abort();
-      snapshotController = null;
-    }
-    if (versionController) {
-      versionController.abort();
-      versionController = null;
-    }
+    if (pollController) { pollController.abort(); pollController = null; }
+    if (snapshotController) { snapshotController.abort(); snapshotController = null; }
+    if (versionController) { versionController.abort(); versionController = null; }
     setButtonBusy(syncBtn, false);
   }
 
@@ -1098,12 +961,7 @@
     });
   }
 
-  if (syncBtn) {
-    syncBtn.addEventListener('click', () => {
-      syncBinancePool({ manual: true });
-    });
-  }
-
+  if (syncBtn) syncBtn.addEventListener('click', () => syncBinancePool({ manual: true }));
   window.addEventListener('resize', scheduleTableScrollResize);
 
   restoreUiState();

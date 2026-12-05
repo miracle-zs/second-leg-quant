@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
-第二段战法候选池官方权威筛选引擎 (CoinMarketCap Pro API 实时校验版)
-筛选标准:
-1. 真实加密货币 (严格从币安官方 exchangeInfo 提取 status == 'TRADING' 且 underlyingType == 'COIN' 且 contractType == 'PERPETUAL'，彻底排除 TradFi 股票/外汇/大宗商品)
-2. 币安合约价格与 CMC 价格严格一致 (容差 <= 25%，防止同名代币错配)
-3. 官方流通市值 (Circulating Market Cap) 严格 < 3,000 万美元 (3000wu) 或处于 7 天溢出跟踪期内
-4. 结合标准化 4h 资金费率、换手率与 1h EMA5/10 趋势共振
+主流趋势双向观察池扫描引擎 (Watchlist Multi-Timeframe & ATR Smoothness Engine)
+==============================================================================
+专注高流动性核心标的（默认 BTCUSDT / ETHUSDT / ZECUSDT，通过 WATCHLIST_SYMBOLS 配置），
+完全基于币安 USDⓈ-M 合约公开接口（零 CMC 外部付费依赖），计算：
+1. 15m / 1h / 4h / 1d 四周期 EMA(20/50) 趋势结构与方向。
+2. 1h Wilder ATR(14) 波动率及动态移动保本参数预览 (activation_pct / lock_pct)。
+3. 1h ADX(14)、Kaufman 效率比 ER(20) 与影线毛刺率 (wick_ratio)，区分流畅单边趋势与震荡市。
+4. 持仓量 (Open Interest) 与 4h 标准化资金费率。
 """
 
 from __future__ import annotations
@@ -14,13 +16,11 @@ import argparse
 import datetime
 import json
 import math
-import re
 import sys
 import time
-import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Optional, Sequence, TypedDict
+from typing import Any, Mapping, Optional, Sequence, TypedDict
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -34,81 +34,67 @@ from binance_client import (  # noqa: E402
 )
 from config import (  # noqa: E402
     BEIJING_TZ,
+    DEFAULT_ATR_PERIOD,
     DEFAULT_DB_PATH,
-    HIGH_TURNOVER_THRESHOLD,
-    get_env_setting,
+    compute_atr_trailing_params,
+    get_atr_trailing_config,
+    get_watchlist_symbols,
+    normalize_futures_symbol,
     resolve_database_path,
 )
 import db_store  # noqa: E402
 from http_client import HttpClient, HttpError  # noqa: E402
 
-CMC_QUOTES_URL = "https://pro-api.coinmarketcap.com/v1/cryptocurrency/quotes/latest"
+ACTIONABLE_REGIMES = frozenset({"TREND_LONG", "TREND_SHORT", "PULLBACK_LONG", "PULLBACK_SHORT"})
 
 
-class _TargetRecord(TypedDict):
+class WatchlistCandidateRecord(TypedDict):
     symbol: str
     base: str
-    multiplier: float
-    binance_price: float
-    high_price: float
-    low_price: float
-    price_chg: float
-    funding_rate: float
-    funding_interval_hours: int
-    funding_rate_4h: float
-    volume_usd: float
-
-
-class _BaseCandidateRecord(TypedDict):
-    symbol: str
-    base: str
-    multiplier: float
+    watchlist_order: int
     price: float
     high_24h: float
     low_24h: float
     price_chg_24h: float
-    market_cap_usd: float
-    market_cap_wu: float
-    is_overflow_7d: bool
-    overflow_days_left: float
-    circulating_supply: float
+    volume_24h_usd: float
+    open_interest: Optional[float]
+    open_interest_usd: Optional[float]
     funding_interval_hours: int
     funding_rate_pct: float
     funding_rate_4h_pct: float
-    volume_24h_usd: float
-    turnover_ratio: float
-
-
-class _CandidateRecord(_BaseCandidateRecord):
-    ema5: Optional[float]
-    ema10: Optional[float]
-    is_ema_bull: bool
-    ema_spread_pct: Optional[float]
-    resonance_duration_hours: int
-    resonance_entry_time: str
-    resonance_detected_at: str
     is_neg_funding: bool
-    is_high_turnover: bool
-    is_resonance: bool
+    trend_15m: str
+    trend_1h: str
+    trend_4h: str
+    trend_1d: str
+    ema20_1h: Optional[float]
+    ema50_1h: Optional[float]
+    ema_spread_pct: Optional[float]
+    ema20_4h: Optional[float]
+    ema50_4h: Optional[float]
+    ema_spread_4h_pct: Optional[float]
+    atr_1h: Optional[float]
+    atr_1h_pct: Optional[float]
+    atr_15m_pct: Optional[float]
+    atr_activation_pct: Optional[float]
+    atr_lock_pct: Optional[float]
+    adx_1h: Optional[float]
+    er_1h: Optional[float]
+    wick_ratio_1h: Optional[float]
+    smoothness_score: int
+    regime: str
+    bias: str
+    is_actionable: bool
+    is_trend_long: bool
+    is_trend_short: bool
+    is_pullback: bool
+    is_range: bool
+    regime_duration_hours: int
+    regime_entry_time: str
+    regime_detected_at: str
     zones: list[str]
-    resonance_score: int
+    regime_score: int
     status: str
-
-
-def extract_base_and_multiplier(symbol: str) -> tuple[str, float]:
-    """剥离 USDT 后缀及 1000/1M 合约面值乘数，得到底层代币代号与乘数。"""
-    base = symbol.removesuffix("USDT")
-    for prefix, mult in (
-        ("1000000", 1_000_000.0),
-        ("100000", 100_000.0),
-        ("10000", 10_000.0),
-        ("1000", 1_000.0),
-    ):
-        if base.startswith(prefix):
-            return base[len(prefix):], mult
-    if base.startswith("1M") and len(base) > 2 and base[2].isalpha():
-        return base[2:], 1_000_000.0
-    return base, 1.0
 
 
 def calc_ema(values: Sequence[float], period: int) -> Optional[float]:
@@ -124,89 +110,225 @@ def calc_ema(values: Sequence[float], period: int) -> Optional[float]:
     return ema
 
 
-def _is_cmc_invalid_symbol_400(exc: HttpError) -> bool:
-    """Return True only when a CMC HTTP 400 indicates an unrecognized symbol parameter."""
-    body = exc.body.strip()
-    if not body:
-        return True
-    try:
-        payload = json.loads(body)
-    except ValueError:
-        return "symbol" in body.lower()
-    if not isinstance(payload, dict):
-        return False
-    status = payload.get("status")
-    if isinstance(status, dict):
-        err_msg = str(status.get("error_message") or "").lower()
-        err_code = status.get("error_code")
-        return "symbol" in err_msg and err_code in (None, 400)
-    return "symbol" in body.lower()
+def calc_wilder_atr(bars: Sequence[Mapping[str, Any]], period: int = DEFAULT_ATR_PERIOD) -> Optional[float]:
+    """计算 Wilder 平滑 ATR(period)；至少需要 period + 1 根已收盘 OHLC K 线。"""
+    if period <= 0:
+        raise ValueError(f"ATR period must be positive, got {period}")
+    if len(bars) < period + 1:
+        return None
+    true_ranges: list[float] = []
+    for idx in range(1, len(bars)):
+        high = float(bars[idx]["high"])
+        low = float(bars[idx]["low"])
+        prev_close = float(bars[idx - 1]["close"])
+        tr = max(high - low, abs(high - prev_close), abs(low - prev_close))
+        true_ranges.append(tr)
+    if len(true_ranges) < period:
+        return None
+    atr = sum(true_ranges[:period]) / period
+    for tr in true_ranges[period:]:
+        atr = (atr * (period - 1) + tr) / period
+    return atr if math.isfinite(atr) and atr > 0 else None
 
 
-def _fetch_cmc_batch(
-    chunk: Sequence[str],
-    cmc_key: str,
-    client: HttpClient,
-) -> dict[str, dict[str, object]]:
-    """拉取 CMC Pro 批量行情；仅当确认是无效符号触发的 HTTP 400 时二分定位并跳过无效符号。"""
-    if not chunk:
-        return {}
-    chunk_encoded = ",".join(urllib.parse.quote(s) for s in chunk)
-    url = f"{CMC_QUOTES_URL}?symbol={chunk_encoded}"
-    headers = {"X-CMC_PRO_API_KEY": cmc_key, "Accepts": "application/json"}
-    try:
-        res = client.request_json(
-            url,
-            headers=headers,
-            timeout=15.0,
-            max_retries=3,
-            backoff_base=2.5,
-        )
-    except HttpError as exc:
-        if exc.status_code == 400 and _is_cmc_invalid_symbol_400(exc):
-            if len(chunk) == 1:
-                print(f"⚠️ CMC HTTP 400 跳过无法识别的符号: {chunk[0]}")
-                return {}
-            mid = len(chunk) // 2
-            merged: dict[str, dict[str, object]] = {}
-            merged.update(_fetch_cmc_batch(chunk[:mid], cmc_key, client))
-            merged.update(_fetch_cmc_batch(chunk[mid:], cmc_key, client))
-            return merged
-        raise
-    if not isinstance(res, dict) or not isinstance(res.get("data"), dict):
-        raise RuntimeError(f"Unexpected CMC response payload for batch {list(chunk[:3])}...: {res}")
-    normalized: dict[str, dict[str, object]] = {}
-    for sym_key, entry in res["data"].items():
-        if not isinstance(entry, dict):
-            raise RuntimeError(
-                f"Unexpected CMC quote entry for {sym_key!r}: expected dict, got {type(entry).__name__}"
-            )
-        normalized[str(sym_key).upper()] = entry
-    return normalized
+def calc_adx(bars: Sequence[Mapping[str, Any]], period: int = 14) -> Optional[float]:
+    """计算 Wilder ADX(period) 趋势强度（0~100）；至少需要 2 * period + 1 根已收盘 K 线。"""
+    if period <= 0:
+        raise ValueError(f"ADX period must be positive, got {period}")
+    if len(bars) < 2 * period + 1:
+        return None
+    trs: list[float] = []
+    plus_dms: list[float] = []
+    minus_dms: list[float] = []
+    for idx in range(1, len(bars)):
+        high = float(bars[idx]["high"])
+        low = float(bars[idx]["low"])
+        prev_high = float(bars[idx - 1]["high"])
+        prev_low = float(bars[idx - 1]["low"])
+        prev_close = float(bars[idx - 1]["close"])
+        tr = max(high - low, abs(high - prev_close), abs(low - prev_close))
+        up_move = high - prev_high
+        down_move = prev_low - low
+        plus_dm = up_move if (up_move > down_move and up_move > 0.0) else 0.0
+        minus_dm = down_move if (down_move > up_move and down_move > 0.0) else 0.0
+        trs.append(tr)
+        plus_dms.append(plus_dm)
+        minus_dms.append(minus_dm)
+
+    tr_s = sum(trs[:period])
+    pdm_s = sum(plus_dms[:period])
+    mdm_s = sum(minus_dms[:period])
+    dxs: list[float] = []
+
+    def _compute_dx(tr_val: float, pdm_val: float, mdm_val: float) -> float:
+        if tr_val <= 0.0:
+            return 0.0
+        pdi = 100.0 * (pdm_val / tr_val)
+        mdi = 100.0 * (mdm_val / tr_val)
+        denom = pdi + mdi
+        return 0.0 if denom <= 0.0 else 100.0 * abs(pdi - mdi) / denom
+
+    dxs.append(_compute_dx(tr_s, pdm_s, mdm_s))
+    for i in range(period, len(trs)):
+        tr_s = tr_s - (tr_s / period) + trs[i]
+        pdm_s = pdm_s - (pdm_s / period) + plus_dms[i]
+        mdm_s = mdm_s - (mdm_s / period) + minus_dms[i]
+        dxs.append(_compute_dx(tr_s, pdm_s, mdm_s))
+
+    if len(dxs) < period:
+        return None
+    adx = sum(dxs[:period]) / period
+    for dx in dxs[period:]:
+        adx = (adx * (period - 1) + dx) / period
+    return round(adx, 2) if math.isfinite(adx) else None
+
+
+def calc_efficiency_ratio(closes: Sequence[float], period: int = 20) -> Optional[float]:
+    """计算 Kaufman 趋势效率比 ER = |净位移| / 累计单根涨跌绝对值之和（0~1，越高越流畅）。"""
+    if period <= 0:
+        raise ValueError(f"ER period must be positive, got {period}")
+    if len(closes) < period + 1:
+        return None
+    window = closes[-(period + 1):]
+    net = abs(float(window[-1]) - float(window[0]))
+    path = sum(abs(float(window[i]) - float(window[i - 1])) for i in range(1, len(window)))
+    if path <= 0.0:
+        return 0.0
+    return round(min(1.0, max(0.0, net / path)), 3)
+
+
+def calc_wick_ratio(bars: Sequence[Mapping[str, Any]], lookback: int = 12) -> Optional[float]:
+    """计算近 lookback 根 K 线平均上下影线占总振幅比例（0~1，越低说明毛刺插针越少）。"""
+    if lookback <= 0:
+        raise ValueError(f"wick lookback must be positive, got {lookback}")
+    if not bars:
+        return None
+    sample = bars[-lookback:]
+    ratios: list[float] = []
+    for bar in sample:
+        high = float(bar["high"])
+        low = float(bar["low"])
+        open_p = float(bar["open"])
+        close_p = float(bar["close"])
+        rng = high - low
+        if rng <= 0.0:
+            continue
+        body = abs(close_p - open_p)
+        ratios.append(max(0.0, min(1.0, (rng - body) / rng)))
+    if not ratios:
+        return None
+    return round(sum(ratios) / len(ratios), 3)
+
+
+def evaluate_timeframe_trend(
+    bars: Sequence[Mapping[str, Any]],
+    *,
+    fast: int = 20,
+    slow: int = 50,
+    neutral_band_pct: float = 0.08,
+) -> tuple[str, Optional[float], Optional[float], Optional[float]]:
+    """根据 EMA(fast/slow) 与最新收盘价判断单周期趋势方向 (BULL / BEAR / NEUTRAL)。"""
+    if len(bars) < slow:
+        return "NEUTRAL", None, None, None
+    closes = [float(b["close"]) for b in bars]
+    ema_fast = calc_ema(closes, fast)
+    ema_slow = calc_ema(closes, slow)
+    if ema_fast is None or ema_slow is None or ema_slow <= 0:
+        return "NEUTRAL", None, None, None
+    spread_pct = ((ema_fast - ema_slow) / ema_slow) * 100.0
+    last_close = closes[-1]
+    if ema_fast > ema_slow and last_close >= ema_slow and spread_pct >= neutral_band_pct:
+        direction = "BULL"
+    elif ema_fast < ema_slow and last_close <= ema_slow and spread_pct <= -neutral_band_pct:
+        direction = "BEAR"
+    else:
+        direction = "NEUTRAL"
+    return direction, round(ema_fast, 8), round(ema_slow, 8), round(spread_pct, 3)
+
+
+def classify_market_regime(
+    trend_1h: str,
+    trend_4h: str,
+    adx_1h: Optional[float],
+    er_1h: Optional[float],
+) -> tuple[str, str]:
+    """
+    结合 1h/4h 方向与趋势强度 (ADX / ER) 划分市场阶段：
+    - TREND_LONG / TREND_SHORT: 流畅单边趋势（1h 与 4h 同向或 4h 中性 + 趋势强度达标）
+    - PULLBACK_LONG / PULLBACK_SHORT: 4h 趋势中的 1h 逆势回踩/反抽（适合画 15m 线等二段启动）
+    - RANGE: 震荡观望
+    """
+    is_smooth = (adx_1h is not None and adx_1h >= 20.0) or (er_1h is not None and er_1h >= 0.30)
+    if trend_1h == "BULL" and trend_4h in ("BULL", "NEUTRAL") and is_smooth:
+        return "TREND_LONG", "LONG"
+    if trend_1h == "BEAR" and trend_4h in ("BEAR", "NEUTRAL") and is_smooth:
+        return "TREND_SHORT", "SHORT"
+    if trend_4h == "BULL" and trend_1h != "BULL":
+        return "PULLBACK_LONG", "LONG"
+    if trend_4h == "BEAR" and trend_1h != "BEAR":
+        return "PULLBACK_SHORT", "SHORT"
+    return "RANGE", "NEUTRAL"
+
+
+def compute_smoothness_score(
+    adx_1h: Optional[float],
+    er_1h: Optional[float],
+    wick_ratio_1h: Optional[float],
+) -> int:
+    """合成 0~100 趋势流畅度评分：高效率比 + 高 ADX + 低影线毛刺得分更高。"""
+    er_part = min(1.0, max(0.0, (er_1h or 0.0) / 0.65)) * 45.0
+    adx_part = min(1.0, max(0.0, ((adx_1h or 0.0) - 10.0) / 30.0)) * 35.0
+    wick_clean = 1.0 - min(1.0, max(0.0, wick_ratio_1h if wick_ratio_1h is not None else 0.5))
+    wick_part = wick_clean * 20.0
+    return int(round(max(0.0, min(100.0, er_part + adx_part + wick_part))))
+
+
+def fetch_symbol_atr_1h(
+    symbol: str,
+    *,
+    period: int = DEFAULT_ATR_PERIOD,
+    session: Optional[HttpClient] = None,
+) -> tuple[float, float]:
+    """
+    拉取单个标的已收盘 1h K 线并计算 (atr_1h, atr_1h_pct)。
+    供持仓同步与动态保本引擎在建仓时锁定 ATR 基准。
+    """
+    sym = normalize_futures_symbol(symbol)
+    limit = max(60, period * 4)
+    closed_bars = get_closed_candles(
+        sym,
+        interval="1h",
+        limit=limit,
+        allow_empty=False,
+        session=session,
+        backoff=0.5,
+    )
+    atr_val = calc_wilder_atr(closed_bars, period=period)
+    last_close = float(closed_bars[-1]["close"])
+    if atr_val is None or last_close <= 0:
+        raise ValueError(f"Unable to calculate valid 1h ATR({period}) for {sym} (bars={len(closed_bars)})")
+    atr_pct = round((atr_val / last_close) * 100.0, 4)
+    return round(atr_val, 8), atr_pct
 
 
 def _parse_detected_datetime(
     sym: str,
-    active_res_symbols: set[str],
-    res_history: dict[str, object],
-    prev_resonance_detected: Optional[dict[str, str]] = None,
+    regime: str,
+    res_history: Mapping[str, object],
+    prev_regime_detected: Mapping[str, tuple[str, str]],
 ) -> Optional[datetime.datetime]:
     raw_detected: Optional[str] = None
-    if sym in active_res_symbols and sym in res_history:
-        res_hist_item = res_history[sym]
-        if not isinstance(res_hist_item, dict):
-            raise ValueError(
-                f"Corrupt resonance_state history entry for {sym}: expected dict, got {type(res_hist_item).__name__}"
-            )
-        raw_val = res_hist_item.get("first_detected")
-        if not isinstance(raw_val, str) or not raw_val.strip():
-            raise ValueError(f"Corrupt resonance_state history entry for {sym}: missing valid first_detected ({raw_val!r})")
-        raw_detected = raw_val.strip()
-    elif prev_resonance_detected and sym in prev_resonance_detected:
-        raw_detected = prev_resonance_detected[sym]
-    else:
+    prev_entry = prev_regime_detected.get(sym)
+    if prev_entry is not None and prev_entry[0] == regime:
+        raw_detected = prev_entry[1]
+    elif sym in res_history and isinstance(res_history[sym], dict):
+        hist_item = res_history[sym]
+        if hist_item.get("regime") == regime and isinstance(hist_item.get("first_detected"), str):
+            raw_val = hist_item["first_detected"].strip()
+            if raw_val:
+                raw_detected = raw_val
+    if not raw_detected:
         return None
-
     try:
         dt = datetime.datetime.fromisoformat(raw_detected.replace("Z", "+00:00"))
     except ValueError:
@@ -216,19 +338,26 @@ def _parse_detected_datetime(
     return dt
 
 
-def scan_pool(database: Optional[Path] = None) -> list[_CandidateRecord]:
-    """执行 CMC 校验 + 1h EMA 趋势共振筛选并将候选池与 7 天溢出历史写入 SQLite。"""
-    cmc_key = get_env_setting("CMC_API_KEY")
-    if not cmc_key:
-        raise RuntimeError("Missing CMC_API_KEY in environment or .env")
+def scan_pool(
+    database: Optional[Path] = None,
+    *,
+    symbols: Optional[Sequence[str]] = None,
+) -> list[WatchlistCandidateRecord]:
+    """执行核心白名单多周期趋势、流畅度与 1h ATR 动态保本扫描并写入 SQLite。"""
+    watchlist = (
+        [normalize_futures_symbol(s) for s in symbols if str(s).strip()]
+        if symbols is not None
+        else get_watchlist_symbols()
+    )
+    if not watchlist:
+        raise RuntimeError("观察池白名单为空，请检查 WATCHLIST_SYMBOLS 配置。")
 
+    atr_cfg = get_atr_trailing_config()
+    atr_period = int(atr_cfg["atr_period"])
     db_path = resolve_database_path(database) or DEFAULT_DB_PATH
     now_ts = time.time()
-    now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts))
-    sub_30m_history = db_store.load_sub30m_history(db_path)
 
     with HttpClient(max_per_host=16) as client:
-        # 1. 并发获取币安全部合约元数据与实时行情/费率/结算周期
         binance_endpoints = {
             "exchangeInfo": f"{BINANCE_FUTURES_BASE_URL}/fapi/v1/exchangeInfo",
             "ticker24hr": f"{BINANCE_FUTURES_BASE_URL}/fapi/v1/ticker/24hr",
@@ -261,245 +390,80 @@ def scan_pool(database: Optional[Path] = None) -> list[_CandidateRecord]:
             raise RuntimeError(f"Unexpected /fapi/v1/fundingInfo payload: {type(funding_infos).__name__}")
 
         symbol_meta = {s["symbol"]: s for s in ex_info["symbols"]}
-        tickers = {t["symbol"]: t for t in tickers_list if t["symbol"].endswith("USDT")}
-        premiums = {p["symbol"]: p for p in premiums_list if p["symbol"].endswith("USDT")}
-        # /fapi/v1/fundingInfo 仅返回调整过费率上下限或非标准周期的合约，不在其中的交易对为币安标准 8h 周期
+        tickers = {t["symbol"]: t for t in tickers_list}
+        premiums = {p["symbol"]: p for p in premiums_list}
         funding_intervals = {item["symbol"]: int(item["fundingIntervalHours"]) for item in funding_infos}
 
-        targets: list[_TargetRecord] = []
-        base_symbols: list[str] = []
-        for sym, tick in tickers.items():
+        valid_targets: list[tuple[int, str, dict[str, Any], dict[str, Any], int]] = []
+        for order_idx, sym in enumerate(watchlist):
             meta = symbol_meta.get(sym)
-            if meta is None:
+            if meta is None or meta.get("status") != "TRADING" or meta.get("contractType") != "PERPETUAL":
+                print(f"⚠️ 观察池标的 {sym} 非币安可交易永续合约，已跳过。")
                 continue
-
-            # 严格底层资产类型与交易状态过滤：TRADING + PERPETUAL + COIN + Crypto，彻底排除 TradFi
-            sub_types = meta.get("underlyingSubType") or []
-            if (
-                meta.get("status") != "TRADING"
-                or meta.get("contractType") != "PERPETUAL"
-                or meta.get("underlyingType") != "COIN"
-                or "TradFi" in sub_types
-                or "Crypto" not in sub_types
-            ):
+            if sym not in tickers or sym not in premiums:
+                print(f"⚠️ 观察池标的 {sym} 缺少实时行情或费率数据，已跳过。")
                 continue
+            interval_h = funding_intervals.get(sym, 8)
+            if interval_h <= 0:
+                raise ValueError(f"Invalid fundingIntervalHours for {sym}: {interval_h}")
+            valid_targets.append((order_idx, sym, tickers[sym], premiums[sym], interval_h))
 
-            base, mult = extract_base_and_multiplier(sym)
-            if not re.match(r"^([A-Z0-9]+|[\u4e00-\u9fa5]+)$", base):
-                continue
-            if sym not in premiums:
-                continue
+        if not valid_targets:
+            raise RuntimeError("❌ 致命异常：观察池中没有有效的币安永续合约标的，拒绝写入 SQLite！")
 
-            fr = float(premiums[sym]["lastFundingRate"])
-            vol = float(tick["quoteVolume"])
-            p_chg = float(tick["priceChangePercent"])
-            last_p = float(tick["lastPrice"]) / mult
-            high_p = float(tick["highPrice"]) / mult
-            low_p = float(tick["lowPrice"]) / mult
-            interval = funding_intervals.get(sym, 8)
-            if interval <= 0:
-                raise ValueError(f"Invalid fundingIntervalHours for {sym}: {interval}")
-
-            targets.append({
-                "symbol": sym,
-                "base": base,
-                "multiplier": mult,
-                "binance_price": last_p,
-                "high_price": high_p,
-                "low_price": low_p,
-                "price_chg": p_chg,
-                "funding_rate": fr,
-                "funding_interval_hours": interval,
-                "funding_rate_4h": fr * (4.0 / interval),
-                "volume_usd": vol,
-            })
-            base_symbols.append(base)
-
-        unique_bases = sorted(set(base_symbols))
-        print(f"待向 CMC 官方 Pro API 批量验证纯加密币标的: {len(unique_bases)} 个 (已通过币安 exchangeInfo 纯加密过滤)")
-
-        cmc_data: dict[str, dict[str, object]] = {}
-        chunk_size = 40
-        chunks = [unique_bases[i:i + chunk_size] for i in range(0, len(unique_bases), chunk_size)]
-        if chunks:
-            with ThreadPoolExecutor(max_workers=min(4, len(chunks))) as executor:
-                chunk_futs = [executor.submit(_fetch_cmc_batch, chunk, cmc_key, client) for chunk in chunks]
-                for fut in as_completed(chunk_futs):
-                    cmc_data.update(fut.result())
-
-        base_candidates: list[_BaseCandidateRecord] = []
-        for t in targets:
-            sym = t["symbol"]
-            base = t["base"]
-            mult = t["multiplier"]
-            binance_price = t["binance_price"]
-            high_price = t["high_price"]
-            low_price = t["low_price"]
-            price_chg = t["price_chg"]
-            fr = t["funding_rate"]
-            fr_4h = t["funding_rate_4h"]
-            vol_usd = t["volume_usd"]
-            interval = t["funding_interval_hours"]
-
-            c_obj = cmc_data.get(base.upper())
-            if not c_obj or binance_price <= 0:
-                continue
-
-            quote_map = c_obj["quote"]
-            if not isinstance(quote_map, dict) or not isinstance(quote_map.get("USD"), dict):
-                continue
-            quote = quote_map["USD"]
-            cmc_price = quote.get("price")
-            mcap = quote.get("market_cap")
-            cs = c_obj.get("circulating_supply")
-            if any(
-                isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or v <= 0
-                for v in (cmc_price, mcap, cs)
-            ):
-                continue
-
-            price_diff = abs(float(cmc_price) - binance_price) / binance_price
-            if price_diff > 0.25:
-                continue
-
-            mcap_f = float(mcap)
-            cs_f = float(cs)
-            is_curr_sub_30m = 500_000 < mcap_f <= 30_000_000
-
-            hist_entry = sub_30m_history.get(sym)
-            days_since_sub_30m = 999.0
-            is_hist_sub_30m = False
-            if hist_entry:
-                hist_ts = float(str(hist_entry["last_sub_30m_ts"]))
-                days_since_sub_30m = (now_ts - hist_ts) / 86400.0
-                if days_since_sub_30m <= 7.0 and 500_000 < mcap_f <= 80_000_000:
-                    is_hist_sub_30m = True
-
-            mcap_24h_low = low_price * cs_f
-            is_24h_low_sub_30m = (500_000 < mcap_24h_low <= 30_000_000) and (500_000 < mcap_f <= 80_000_000)
-
-            if not (is_curr_sub_30m or is_hist_sub_30m or is_24h_low_sub_30m):
-                continue
-
-            curr_min = min(mcap_f, mcap_24h_low)
-            if is_curr_sub_30m:
-                prev_min = hist_entry["min_mcap_usd"] if hist_entry else None
-                sub_30m_history[sym] = {
-                    "symbol": sym,
-                    "base": base,
-                    "last_sub_30m_ts": now_ts,
-                    "last_sub_30m_iso": now_iso,
-                    "min_mcap_usd": min(float(str(prev_min)), curr_min) if prev_min is not None else curr_min,
-                }
-                is_overflow_7d = False
-                days_left = 7.0
-            else:
-                is_overflow_7d = True
-                if is_24h_low_sub_30m:
-                    prev_min = hist_entry["min_mcap_usd"] if hist_entry else None
-                    new_min = min(float(str(prev_min)), mcap_24h_low) if prev_min is not None else mcap_24h_low
-                    if not hist_entry or (now_ts - float(str(hist_entry["last_sub_30m_ts"]))) > 86400:
-                        sub_30m_history[sym] = {
-                            "symbol": sym,
-                            "base": base,
-                            "last_sub_30m_ts": now_ts,
-                            "last_sub_30m_iso": now_iso,
-                            "min_mcap_usd": new_min,
-                        }
-                        days_since_sub_30m = 0.0
-                    elif prev_min is not None and new_min < float(str(prev_min)):
-                        sub_30m_history[sym] = {
-                            **hist_entry,
-                            "min_mcap_usd": new_min,
-                        }
-                days_left = max(0.1, round(7.0 - days_since_sub_30m, 1))
-
-            turnover = vol_usd / mcap_f
-            fr_4h_pct = fr_4h * 100
-
-            base_candidates.append({
-                "symbol": sym,
-                "base": base,
-                "multiplier": mult,
-                "price": binance_price * mult,
-                "high_24h": round(high_price * mult, 8),
-                "low_24h": round(low_price * mult, 8),
-                "price_chg_24h": price_chg,
-                "market_cap_usd": mcap_f,
-                "market_cap_wu": round(mcap_f / 10000, 1),
-                "is_overflow_7d": is_overflow_7d,
-                "overflow_days_left": days_left,
-                "circulating_supply": cs_f,
-                "funding_interval_hours": interval,
-                "funding_rate_pct": round(fr * 100, 4),
-                "funding_rate_4h_pct": round(fr_4h_pct, 4),
-                "volume_24h_usd": vol_usd,
-                "turnover_ratio": round(turnover, 2),
-            })
-
-        if not base_candidates:
-            raise RuntimeError("❌ 致命异常：未拉取到任何有效候选标的，拒绝写入 SQLite 以防清空历史数据！")
-
-        # 清理超过 7 天的过期 sub_30m_history 记录，避免无限膨胀
-        sub_30m_history = {
-            sym: entry
-            for sym, entry in sub_30m_history.items()
-            if (now_ts - float(str(entry["last_sub_30m_ts"]))) / 86400.0 <= 7.0
-        }
-
-        print(f"\n[*] 正在并发拉取 {len(base_candidates)} 个候选标的 1h 级别 K 线并计算 EMA5/EMA10 趋势与共振时长...")
-        kline_results: dict[str, tuple[Optional[float], Optional[float], bool, Optional[float]]] = {}
-        kline_errors: dict[str, str] = {}
-        symbols_list = [c["symbol"] for c in base_candidates]
-        # Pre-warm Binance server time offset cache before fan-out
+        print(f"[*] 正在并发拉取 {len(valid_targets)} 个核心标的的 15m/1h/4h/1d K线与 OI 持仓量...")
         get_server_time_ms()
 
-        def _eval_symbol(sym: str) -> tuple[str, Optional[float], Optional[float], bool, Optional[float]]:
-            closed_bars = get_closed_candles(
-                sym, interval="1h", limit=168, allow_empty=True, session=client, backoff=0.5
-            )
-            if len(closed_bars) < 10:
-                return sym, None, None, False, None
-            closes = [float(bar["close"]) for bar in closed_bars]
-            ema5 = calc_ema(closes, 5)
-            ema10 = calc_ema(closes, 10)
-            if ema5 is None or ema10 is None:
-                return sym, None, None, False, None
-            if ema10 <= 0:
-                raise ValueError(f"Non-positive EMA10 for {sym}: {ema10}")
-            is_bull = ema5 > ema10
-            spread = ((ema5 - ema10) / ema10) * 100
-            return sym, round(ema5, 8), round(ema10, 8), is_bull, round(spread, 3)
+        def _fetch_symbol_bundle(sym: str) -> dict[str, Any]:
+            bars_15m = get_closed_candles(sym, interval="15m", limit=120, allow_empty=True, session=client, backoff=0.5)
+            bars_1h = get_closed_candles(sym, interval="1h", limit=168, allow_empty=True, session=client, backoff=0.5)
+            bars_4h = get_closed_candles(sym, interval="4h", limit=120, allow_empty=True, session=client, backoff=0.5)
+            bars_1d = get_closed_candles(sym, interval="1d", limit=90, allow_empty=True, session=client, backoff=0.5)
+            oi_val: Optional[float] = None
+            try:
+                oi_resp = client.request_json(
+                    f"{BINANCE_FUTURES_BASE_URL}/fapi/v1/openInterest?symbol={sym}",
+                    timeout=10.0,
+                    max_retries=1,
+                    backoff_base=0.5,
+                )
+                if isinstance(oi_resp, dict) and oi_resp.get("openInterest") is not None:
+                    parsed_oi = float(oi_resp["openInterest"])
+                    if math.isfinite(parsed_oi) and parsed_oi >= 0:
+                        oi_val = parsed_oi
+            except (HttpError, ValueError, TypeError) as exc:
+                print(f"⚠️ 拉取 {sym} 持仓量失败（忽略不影响主流程）: {exc}")
+            return {
+                "15m": bars_15m,
+                "1h": bars_1h,
+                "4h": bars_4h,
+                "1d": bars_1d,
+                "open_interest": oi_val,
+            }
 
-        with ThreadPoolExecutor(max_workers=16) as executor:
-            future_to_sym = {executor.submit(_eval_symbol, sym): sym for sym in symbols_list}
-            for fut in as_completed(future_to_sym):
-                sym = future_to_sym[fut]
+        bundles: dict[str, dict[str, Any]] = {}
+        bundle_errors: dict[str, str] = {}
+        with ThreadPoolExecutor(max_workers=min(8, len(valid_targets))) as executor:
+            futs_map = {executor.submit(_fetch_symbol_bundle, sym): sym for _, sym, _, _, _ in valid_targets}
+            for fut in as_completed(futs_map):
+                sym = futs_map[fut]
                 try:
-                    res = fut.result()
-                    kline_results[sym] = res[1:]
+                    bundles[sym] = fut.result()
                 except (HttpError, BinanceAPIError) as exc:
-                    kline_errors[sym] = str(exc)
+                    bundle_errors[sym] = str(exc)
 
-        if kline_errors:
-            preview = "; ".join(f"{sym}: {msg}" for sym, msg in list(kline_errors.items())[:5])
-            if not kline_results:
-                raise RuntimeError(f"❌ 1h K线全部拉取失败 ({len(kline_errors)} 个标的): {preview}")
-            print(f"⚠️ 跳过 1h K线拉取失败标的 ({len(kline_errors)} 个): {preview}")
-            base_candidates = [c for c in base_candidates if c["symbol"] in kline_results]
+        if bundle_errors:
+            preview = "; ".join(f"{s}: {m}" for s, m in list(bundle_errors.items())[:5])
+            if not bundles:
+                raise RuntimeError(f"❌ 核心标的 K 线全部拉取失败: {preview}")
+            print(f"⚠️ 跳过拉取失败标的 ({len(bundle_errors)} 个): {preview}")
 
     res_state = db_store.load_resonance_state(db_path)
     raw_history = res_state.get("history", {})
     if not isinstance(raw_history, dict):
         raise ValueError(f"Corrupt resonance_state.history: expected dict, got {type(raw_history).__name__}")
-    res_history = raw_history
-    raw_active = res_state.get("active_resonance_symbols", [])
-    if not isinstance(raw_active, list):
-        raise ValueError(
-            f"Corrupt resonance_state.active_resonance_symbols: expected list, got {type(raw_active).__name__}"
-        )
-    active_res_symbols = {str(s) for s in raw_active}
-    prev_resonance_detected: dict[str, str] = {}
+
+    prev_regime_detected: dict[str, tuple[str, str]] = {}
     prev_snapshot = db_store.load_candidates(db_path)
     if prev_snapshot is not None:
         _, prev_json = prev_snapshot
@@ -509,152 +473,194 @@ def scan_pool(database: Optional[Path] = None) -> list[_CandidateRecord]:
         for item in prev_items:
             if (
                 isinstance(item, dict)
-                and item.get("is_resonance")
                 and isinstance(item.get("symbol"), str)
-                and isinstance(item.get("resonance_detected_at"), str)
-                and item["resonance_detected_at"].strip()
+                and isinstance(item.get("regime"), str)
+                and isinstance(item.get("regime_detected_at"), str)
+                and item["regime_detected_at"].strip()
             ):
-                prev_resonance_detected[item["symbol"]] = item["resonance_detected_at"].strip()
+                prev_regime_detected[item["symbol"]] = (item["regime"], item["regime_detected_at"].strip())
 
-    verified_candidates: list[_CandidateRecord] = []
-    for base_c in base_candidates:
-        sym = base_c["symbol"]
-        ema5, ema10, is_ema_bull, ema_spread = kline_results[sym]
+    records: list[WatchlistCandidateRecord] = []
+    for order_idx, sym, tick, prem, interval_h in valid_targets:
+        bundle = bundles.get(sym)
+        if bundle is None:
+            continue
 
-        fr_4h_pct = base_c["funding_rate_4h_pct"]
-        turnover_ratio = base_c["turnover_ratio"]
-        is_neg_fr = fr_4h_pct < 0
-        is_high_tr = turnover_ratio >= HIGH_TURNOVER_THRESHOLD
-        is_resonance = is_ema_bull and is_high_tr
+        last_price = float(tick["lastPrice"])
+        high_24h = float(tick["highPrice"])
+        low_24h = float(tick["lowPrice"])
+        price_chg_24h = float(tick["priceChangePercent"])
+        vol_24h_usd = float(tick["quoteVolume"])
+        fr = float(prem["lastFundingRate"])
+        fr_4h_pct = round(fr * (4.0 / interval_h) * 100.0, 4)
+        fr_pct = round(fr * 100.0, 4)
 
-        if is_resonance:
-            f_dt = _parse_detected_datetime(sym, active_res_symbols, res_history, prev_resonance_detected)
-            if f_dt is not None:
-                f_ts = f_dt.replace(tzinfo=BEIJING_TZ).timestamp()
-                dur_h = max(0, int((now_ts - f_ts) // 3600))
-                detected_str = f_dt.strftime("%Y-%m-%d %H:%M:%S")
-                ent_str = f_dt.strftime("%m-%d %H:%M")
-            else:
-                dur_h = 0
-                now_dt = datetime.datetime.fromtimestamp(now_ts, BEIJING_TZ)
-                detected_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
-                ent_str = now_dt.strftime("%m-%d %H:%M")
+        oi_val: Optional[float] = bundle["open_interest"]
+        oi_usd = round(oi_val * last_price, 2) if (oi_val is not None and last_price > 0) else None
+
+        bars_15m = bundle["15m"]
+        bars_1h = bundle["1h"]
+        bars_4h = bundle["4h"]
+        bars_1d = bundle["1d"]
+
+        trend_15m, _, _, _ = evaluate_timeframe_trend(bars_15m, fast=20, slow=50)
+        trend_1h, ema20_1h, ema50_1h, ema_spread_1h = evaluate_timeframe_trend(bars_1h, fast=20, slow=50)
+        trend_4h, ema20_4h, ema50_4h, ema_spread_4h = evaluate_timeframe_trend(bars_4h, fast=20, slow=50)
+        trend_1d, _, _, _ = evaluate_timeframe_trend(bars_1d, fast=20, slow=50)
+
+        atr_1h = calc_wilder_atr(bars_1h, period=atr_period)
+        atr_1h_pct = round((atr_1h / last_price) * 100.0, 4) if (atr_1h is not None and last_price > 0) else None
+        atr_15m = calc_wilder_atr(bars_15m, period=atr_period)
+        atr_15m_pct = round((atr_15m / last_price) * 100.0, 4) if (atr_15m is not None and last_price > 0) else None
+
+        if atr_1h_pct is not None and atr_1h_pct > 0:
+            atr_act_pct, atr_lock_pct = compute_atr_trailing_params(atr_1h_pct, atr_cfg)
+        else:
+            atr_act_pct, atr_lock_pct = None, None
+
+        adx_1h = calc_adx(bars_1h, period=14)
+        closes_1h = [float(b["close"]) for b in bars_1h]
+        er_1h = calc_efficiency_ratio(closes_1h, period=20)
+        wick_ratio_1h = calc_wick_ratio(bars_1h, lookback=12)
+        smoothness = compute_smoothness_score(adx_1h, er_1h, wick_ratio_1h)
+
+        regime, bias = classify_market_regime(trend_1h, trend_4h, adx_1h, er_1h)
+        is_actionable = regime in ACTIONABLE_REGIMES
+        is_trend_long = regime == "TREND_LONG"
+        is_trend_short = regime == "TREND_SHORT"
+        is_pullback = regime in ("PULLBACK_LONG", "PULLBACK_SHORT")
+        is_range = regime == "RANGE"
+
+        f_dt = _parse_detected_datetime(sym, regime, raw_history, prev_regime_detected)
+        if f_dt is not None:
+            f_ts = f_dt.replace(tzinfo=BEIJING_TZ).timestamp()
+            dur_h = max(0, int((now_ts - f_ts) // 3600))
+            detected_str = f_dt.strftime("%Y-%m-%d %H:%M:%S")
+            ent_str = f_dt.strftime("%m-%d %H:%M")
         else:
             dur_h = 0
-            ent_str = ""
-            detected_str = ""
+            now_dt = datetime.datetime.fromtimestamp(now_ts, BEIJING_TZ)
+            detected_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+            ent_str = now_dt.strftime("%m-%d %H:%M")
 
-        zones: list[str] = []
-        if is_resonance:
-            zones.append("贴水双核(空头浓厚)" if is_neg_fr else "双核黄金共振")
+        atr_hint = (
+            f" · 1h ATR {atr_1h_pct:.2f}% (保本+{atr_act_pct:.2f}%/锁+{atr_lock_pct:.2f}%)"
+            if (atr_1h_pct is not None and atr_act_pct is not None and atr_lock_pct is not None)
+            else ""
+        )
+        if regime == "TREND_LONG":
+            zones = ["流畅多头"]
+            regime_score = 3
+            status = f"📈 流畅多头：4h+1h 顺势推进 (ADX {adx_1h or 0:.1f} / ER {er_1h or 0:.2f}){atr_hint}"
+        elif regime == "TREND_SHORT":
+            zones = ["流畅空头"]
+            regime_score = 3
+            status = f"📉 流畅空头：4h+1h 顺势下行 (ADX {adx_1h or 0:.1f} / ER {er_1h or 0:.2f}){atr_hint}"
+        elif regime == "PULLBACK_LONG":
+            zones = ["多头回踩", "待15m画线"]
+            regime_score = 2
+            status = f"🎯 多头回踩蓄势：4h多头/1h回踩，适宜绘制 15m 下降趋势线等突破做多{atr_hint}"
+        elif regime == "PULLBACK_SHORT":
+            zones = ["空头反抽", "待15m画线"]
+            regime_score = 2
+            status = f"🎯 空头反抽蓄势：4h空头/1h反抽，适宜绘制 15m 上升趋势线等跌破做空{atr_hint}"
         else:
-            if is_ema_bull:
-                zones.append("1h顺势")
-            if is_high_tr:
-                zones.append("高换手")
-            if is_neg_fr:
-                zones.append("负费率贴水")
+            zones = ["震荡观望"]
+            regime_score = 1
+            status = f"⏸️ 震荡观望：均线粘合或趋势效率不足 (ADX {adx_1h or 0:.1f} / ER {er_1h or 0:.2f}){atr_hint}"
 
-        if is_resonance and not is_neg_fr:
-            res_score = 2
-        elif is_resonance and is_neg_fr:
-            res_score = 1
-        elif (is_high_tr or is_ema_bull) and not is_neg_fr:
-            res_score = 1
-        else:
-            res_score = 0
-
-        overflow_tag = f" ★7d溢出跟踪(剩{base_c['overflow_days_left']:.1f}天)" if base_c["is_overflow_7d"] else ""
-        if is_resonance and not is_neg_fr:
-            status = f"👑 双核黄金共振：1h顺势+换手{turnover_ratio:.1f}x (资金面健康){overflow_tag}"
-        elif is_resonance and is_neg_fr:
-            status = f"⚠️ 贴水双核：1h顺势+换手{turnover_ratio:.1f}x+负费率{fr_4h_pct:+.4f}% (空头主导){overflow_tag}"
-        elif is_ema_bull and is_neg_fr:
-            status = f"顺势负费率：1h金叉但贴水{overflow_tag}"
-        elif is_ema_bull:
-            status = f"1h顺势多头{overflow_tag}"
-        elif is_high_tr:
-            status = f"巨量高换手 ({turnover_ratio:.1f}x){overflow_tag}"
-        elif is_neg_fr:
-            status = f"负费率贴水 (4h等效{fr_4h_pct:+.4f}%){overflow_tag}"
-        else:
-            status = f"常规收敛{overflow_tag}"
-
-        verified_candidates.append({
-            **base_c,
-            "ema5": ema5,
-            "ema10": ema10,
-            "is_ema_bull": is_ema_bull,
-            "ema_spread_pct": ema_spread,
-            "resonance_duration_hours": dur_h,
-            "resonance_entry_time": ent_str,
-            "resonance_detected_at": detected_str,
-            "is_neg_funding": is_neg_fr,
-            "is_high_turnover": is_high_tr,
-            "is_resonance": is_resonance,
+        records.append({
+            "symbol": sym,
+            "base": sym.removesuffix("USDT"),
+            "watchlist_order": order_idx,
+            "price": last_price,
+            "high_24h": round(high_24h, 8),
+            "low_24h": round(low_24h, 8),
+            "price_chg_24h": price_chg_24h,
+            "volume_24h_usd": vol_24h_usd,
+            "open_interest": round(oi_val, 4) if oi_val is not None else None,
+            "open_interest_usd": oi_usd,
+            "funding_interval_hours": interval_h,
+            "funding_rate_pct": fr_pct,
+            "funding_rate_4h_pct": fr_4h_pct,
+            "is_neg_funding": fr_4h_pct < 0,
+            "trend_15m": trend_15m,
+            "trend_1h": trend_1h,
+            "trend_4h": trend_4h,
+            "trend_1d": trend_1d,
+            "ema20_1h": ema20_1h,
+            "ema50_1h": ema50_1h,
+            "ema_spread_pct": ema_spread_1h,
+            "ema20_4h": ema20_4h,
+            "ema50_4h": ema50_4h,
+            "ema_spread_4h_pct": ema_spread_4h,
+            "atr_1h": round(atr_1h, 8) if atr_1h is not None else None,
+            "atr_1h_pct": atr_1h_pct,
+            "atr_15m_pct": atr_15m_pct,
+            "atr_activation_pct": atr_act_pct,
+            "atr_lock_pct": atr_lock_pct,
+            "adx_1h": adx_1h,
+            "er_1h": er_1h,
+            "wick_ratio_1h": wick_ratio_1h,
+            "smoothness_score": smoothness,
+            "regime": regime,
+            "bias": bias,
+            "is_actionable": is_actionable,
+            "is_trend_long": is_trend_long,
+            "is_trend_short": is_trend_short,
+            "is_pullback": is_pullback,
+            "is_range": is_range,
+            "regime_duration_hours": dur_h,
+            "regime_entry_time": ent_str,
+            "regime_detected_at": detected_str,
             "zones": zones,
-            "resonance_score": res_score,
+            "regime_score": regime_score,
             "status": status,
         })
 
-    verified_candidates.sort(
-        key=lambda x: (
-            -x["resonance_score"],
-            1 if x["is_neg_funding"] else 0,
-            -x["turnover_ratio"],
-            -x["funding_rate_4h_pct"],
-        )
-    )
+    if not records:
+        raise RuntimeError("❌ 未能生成任何有效观察池标的快照，拒绝写入 SQLite！")
+
+    records.sort(key=lambda x: (x["watchlist_order"], -x["regime_score"], -x["smoothness_score"]))
 
     updated_at = db_store.now_beijing_iso()
-    db_store.publish_candidates(db_path, verified_candidates, updated_at=updated_at)
-    db_store.save_sub30m_history(db_path, sub_30m_history)
+    db_store.publish_candidates(db_path, records, updated_at=updated_at)
 
-    n_overflow = n_gold_res = n_neg_res = n_neg_fr = n_high_tr = n_ema_bull = 0
-    for c in verified_candidates:
-        if c["is_overflow_7d"]:
-            n_overflow += 1
-        if c["resonance_score"] == 2:
-            n_gold_res += 1
-        if c["is_resonance"] and c["is_neg_funding"]:
-            n_neg_res += 1
-        if c["is_neg_funding"]:
-            n_neg_fr += 1
-        if c["is_high_turnover"]:
-            n_high_tr += 1
-        if c["is_ema_bull"]:
-            n_ema_bull += 1
-
-    print(f"\n✅ 官方权威校验完成！纯加密候选标的共 {len(verified_candidates)} 个 (含 {n_overflow} 个 7 天溢出跟踪标的):")
-    print(f"  • 👑 双核黄金共振标的 (健康费率): {n_gold_res} 个")
-    print(f"  • ⚠️ 贴水双核标的 (负费率警示): {n_neg_res} 个")
-    print(f"  • 第一类 负费率贴水区 (< 0): {n_neg_fr} 个")
-    print(f"  • 第二类 巨量高换手区 (≥ 1.5x): {n_high_tr} 个")
-    print(f"  • 第三类 1h EMA5>EMA10 顺势区: {n_ema_bull} 个")
-    print(f"  • ★ 7天溢出跟踪标的 (曾<3000wu现突破): {n_overflow} 个")
-    print("\n【前 15 大潜在交易机会标的】：")
-    for c in verified_candidates[:15]:
-        zones_str = "+".join(c["zones"]) if c["zones"] else "基础底池"
-        dur_h = c["resonance_duration_hours"]
-        dur_str = f"{dur_h}h" if dur_h else "-"
+    _dir_sym = {"BULL": "↑", "BEAR": "↓", "NEUTRAL": "·"}
+    print(f"\n✅ 主流趋势观察池扫描完成！核心标的共 {len(records)} 个：")
+    for c in records:
+        atr_str = f"{c['atr_1h_pct']:.2f}%" if c["atr_1h_pct"] is not None else "--"
+        act_str = f"+{c['atr_activation_pct']:.2f}%/+{c['atr_lock_pct']:.2f}%" if c["atr_activation_pct"] is not None else "--"
+        tf_flags = "/".join(_dir_sym.get(c[k], "·") for k in ("trend_15m", "trend_1h", "trend_4h", "trend_1d"))
         print(
-            f"  • {c['symbol']:12s} | 机会区:[{zones_str:^15s}] | 共振时长:{dur_str:>4s} | "
-            f"4h费率:{c['funding_rate_4h_pct']:+.4f}% | 换手:{c['turnover_ratio']:4.1f}x | "
-            f"市值:${c['market_cap_usd']/1e6:5.2f}M"
+            f"  • {c['symbol']:10s} | 状态:{c['regime']:14s} | "
+            f"15m/1h/4h/1d:{tf_flags} | "
+            f"1h ATR:{atr_str:>6s} (保本:{act_str}) | ADX:{c['adx_1h'] or 0:4.1f} | ER:{c['er_1h'] or 0:.2f}"
         )
-    return verified_candidates
+    return records
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="第二段战法候选池官方权威筛选引擎")
+    parser = argparse.ArgumentParser(description="主流趋势双向观察池多周期与 ATR 扫描引擎")
     parser.add_argument(
         "--database",
         type=Path,
         default=None,
         help="SQLite 数据库路径（默认读取 COIN_DATABASE 或 runs/account.sqlite3）",
     )
+    parser.add_argument(
+        "--symbols",
+        type=str,
+        default=None,
+        help="覆盖观察池白名单（逗号分隔，例如 BTCUSDT,ETHUSDT,ZECUSDT）",
+    )
     args = parser.parse_args()
-    scan_pool(database=args.database)
+    override_syms = (
+        [s.strip() for s in args.symbols.split(",") if s.strip()]
+        if args.symbols
+        else None
+    )
+    scan_pool(database=args.database, symbols=override_syms)
 
 
 if __name__ == "__main__":

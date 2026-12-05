@@ -380,8 +380,7 @@
         if (!p || typeof p !== 'object' || typeof p.side !== 'string' || !p.side.trim()) {
           throw new Error('Invalid active position: missing side');
         }
-        const side = p.side.trim().toUpperCase();
-        return side === 'SHORT' || p.risk_monitored !== true;
+        return p.risk_monitored !== true;
       });
       shortWarn.classList.toggle('hidden', !hasUnmonitored);
     }
@@ -403,7 +402,8 @@
       const safeSym = escapeHtml(sym);
       const side = p.side.trim().toUpperCase();
       const safeSide = escapeHtml(side);
-      const riskMonitored = p.risk_monitored === true && side !== 'SHORT';
+      const riskMonitored = p.risk_monitored === true;
+      const dirSign = side === 'SHORT' ? -1 : 1;
       const sideBadge = side === 'SHORT'
         ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono font-semibold bg-[#f25565]/15 text-[#f8717e] border border-[#f25565]/30">SHORT</span>'
         : (side === 'LONG'
@@ -420,23 +420,36 @@
       const notionalStr = formatMoney(p.notional);
       const amtStr = formatAmountWithUnit(p.amount, sym, false);
 
-      const tvUrl = getTvUrl(sym);
+      const tvUrl = getTvUrl(sym, null, '1h');
       const tlDisplay = riskMonitored ? formatTrendlineDisplay(p) : '--';
-      const unknownMonitored = p.risk_monitored === undefined && side !== 'SHORT';
+      const unknownMonitored = p.risk_monitored === undefined;
       const entryNum = isFiniteNumber(p.entry_price) && Number(p.entry_price) > 0 ? Number(p.entry_price) : null;
       const markNum = isFiniteNumber(p.mark_price) && Number(p.mark_price) > 0 ? Number(p.mark_price) : null;
       const highNum = isFiniteNumber(p.highest_price) && Number(p.highest_price) > 0 ? Number(p.highest_price) : null;
+      const lowNum = isFiniteNumber(p.lowest_price) && Number(p.lowest_price) > 0 ? Number(p.lowest_price) : null;
+      const actPct = isFiniteNumber(p.trailing_activation_pct) && Number(p.trailing_activation_pct) > 0
+        ? Number(p.trailing_activation_pct)
+        : 3.0;
+      const lockPct = isFiniteNumber(p.trailing_lock_pct) && Number(p.trailing_lock_pct) > 0
+        ? Number(p.trailing_lock_pct)
+        : 0.6;
+      const atrPctDisp = isFiniteNumber(p.entry_atr_1h_pct) && Number(p.entry_atr_1h_pct) > 0
+        ? Number(p.entry_atr_1h_pct).toFixed(2) + '%'
+        : null;
+
       let spotGainPct = null;
       if (isFiniteNumber(p.pnl_pct)) {
         spotGainPct = Number(p.pnl_pct);
       } else if (entryNum !== null && markNum !== null) {
-        const dir = side === 'SHORT' ? -1 : 1;
-        spotGainPct = ((markNum - entryNum) * dir / entryNum) * 100;
+        spotGainPct = ((markNum - entryNum) * dirSign / entryNum) * 100;
       }
       let peakGainPct = spotGainPct;
       if (side === 'LONG' && entryNum !== null && highNum !== null) {
         const highGain = ((highNum - entryNum) / entryNum) * 100;
         peakGainPct = peakGainPct === null ? highGain : Math.max(peakGainPct, highGain);
+      } else if (side === 'SHORT' && entryNum !== null && lowNum !== null) {
+        const lowGain = ((entryNum - lowNum) / entryNum) * 100;
+        peakGainPct = peakGainPct === null ? lowGain : Math.max(peakGainPct, lowGain);
       }
 
       let rowRiskClass = 'pos-row-monitored';
@@ -456,7 +469,7 @@
             : '';
           let bufferStr = '';
           if (stopPriceStr && markNum !== null && Number(p.trailing_stop_price) > 0) {
-            const bufPct = ((markNum - Number(p.trailing_stop_price)) / Number(p.trailing_stop_price)) * 100;
+            const bufPct = ((markNum - Number(p.trailing_stop_price)) * dirSign / Number(p.trailing_stop_price)) * 100;
             bufferStr = ' (' + formatSignedPct(bufPct, 1) + ')';
           }
           trailingHtml =
@@ -469,16 +482,18 @@
             '<div class="pos-lock-track" aria-hidden="true"><span class="pos-lock-fill pos-lock-fill-locked" style="width: 100%"></span></div>';
         } else {
           const hasPeak = peakGainPct !== null;
-          const progressPct = hasPeak ? Math.max(0, Math.min(100, (peakGainPct / 6) * 100)) : 0;
-          const isWarm = hasPeak && peakGainPct >= 4;
-          const gainText = hasPeak ? (formatSignedPct(peakGainPct, 1) + ' / +6%') : '';
+          const progressPct = hasPeak ? Math.max(0, Math.min(100, (peakGainPct / actPct) * 100)) : 0;
+          const isWarm = hasPeak && peakGainPct >= actPct * 0.65;
+          const actLabel = '+' + actPct.toFixed(1) + '%';
+          const gainText = hasPeak ? (formatSignedPct(peakGainPct, 1) + ' / ' + actLabel) : ('目标 ' + actLabel);
+          const atrMetaText = atrPctDisp ? (' · 1h ATR ' + atrPctDisp) : '';
           const barTitle = hasPeak
-            ? ('移动保本进度：峰值涨幅 ' + formatSignedPct(peakGainPct, 2) + '（触发线 +6.0%）')
-            : '等待行情更新以计算保本进度';
+            ? ('ATR 移动保本进度：峰值浮盈 ' + formatSignedPct(peakGainPct, 2) + '（触发 ' + actLabel + ' / 锁 +' + lockPct.toFixed(2) + '%' + atrMetaText + '）')
+            : ('ATR 保本基准：+' + actPct.toFixed(2) + '% 锁 +' + lockPct.toFixed(2) + '%' + atrMetaText);
           trailingHtml =
             '<div class="flex items-center gap-1.5">' +
               '<span class="text-[#9fb0c5]">待触发</span>' +
-              (gainText ? '<span class="font-mono tabular-nums text-[10px] ' + (isWarm ? 'text-[#f5c451] font-semibold' : 'text-[#7f91a8]') + '">' + escapeHtml(gainText) + '</span>' : '') +
+              '<span class="font-mono tabular-nums text-[10px] ' + (isWarm ? 'text-[#f5c451] font-semibold' : 'text-[#7f91a8]') + '">' + escapeHtml(gainText) + '</span>' +
             '</div>' +
             (hasPeak
               ? '<div class="pos-lock-track" title="' + escapeHtml(barTitle) + '"><span class="pos-lock-fill' + (isWarm ? ' pos-lock-fill-warm' : '') + '" style="width: ' + progressPct.toFixed(1) + '%"></span></div>'
@@ -490,17 +505,19 @@
           : '<span class="cell-placeholder">--</span>';
       }
 
+      const tlInterval = p.trendline && p.trendline.interval ? String(p.trendline.interval).toUpperCase() : '';
+      const is1hLine = tlInterval === '60' || tlInterval === '60M' || tlInterval === '1H';
       const slHtml = riskMonitored
         ? (p.stop_loss_notified
           ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-semibold bg-[#f25565]/15 text-[#f8717e] border border-[#f25565]/30 inline-flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-[#f25565]" aria-hidden="true"></span>已推送止损</span>'
           : (tlDisplay === '--'
-            ? '<span class="text-[#f5c451] inline-flex items-center gap-1.5" title="多单已纳入巡检，但暂未匹配到 15m 对数下降趋势线"><span class="w-1.5 h-1.5 rounded-full bg-[#f0b429]" aria-hidden="true"></span>待匹配画线</span>'
-            : '<span class="text-[#38d99f] inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[#22c58b]" aria-hidden="true"></span>巡检监控中</span>'))
-        : (side === 'SHORT'
-          ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-medium bg-[#151c27] text-[#f5c451] border border-[#f0b429]/30">未受风控监控（空单）</span>'
-          : (unknownMonitored
-            ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-medium bg-[#f25565]/10 text-[#f8717e] border border-[#f25565]/30">风控状态未知</span>'
-            : '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-medium bg-[#151c27] text-[#f5c451] border border-[#f0b429]/30">未纳入风控监控</span>'));
+            ? '<span class="text-[#f5c451] inline-flex items-center gap-1.5" title="仓位已纳入 1h 风控，但暂未匹配到 1h/15m 趋势线"><span class="w-1.5 h-1.5 rounded-full bg-[#f0b429]" aria-hidden="true"></span>待匹配画线</span>'
+            : (is1hLine
+              ? '<span class="text-[#38d99f] inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[#22c58b]" aria-hidden="true"></span>1h 巡检中</span>'
+              : '<span class="text-[#8ab8ff] inline-flex items-center gap-1.5" title="暂未绘制 1h 防守线，当前沿用 15m 线并按 1h 收盘兜底风控"><span class="w-1.5 h-1.5 rounded-full bg-[#3b82f6]" aria-hidden="true"></span>1h 兜底(15m线)</span>')))
+        : (unknownMonitored
+          ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-medium bg-[#f25565]/10 text-[#f8717e] border border-[#f25565]/30">风控状态未知</span>'
+          : '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-medium bg-[#151c27] text-[#f5c451] border border-[#f0b429]/30">未纳入风控监控</span>');
 
       const entryDisp = formatDollarPrice(p.entry_price);
       const markDisp = formatDollarPrice(p.mark_price);
@@ -689,6 +706,55 @@
     );
     if (typeof updateSortIndicators === 'function') {
       updateSortIndicators();
+    }
+
+    const attrStrip = typeof getEl === 'function' ? getEl('history-attribution-strip') : global.document.getElementById('history-attribution-strip');
+    if (attrStrip) {
+      if (!fullHistory.length) {
+        attrStrip.hidden = true;
+      } else {
+        const bySide = { LONG: { n: 0, w: 0, pnl: 0 }, SHORT: { n: 0, w: 0, pnl: 0 } };
+        const bySym = new Map();
+        for (let i = 0; i < fullHistory.length; i += 1) {
+          const item = fullHistory[i];
+          const s = String(item.side || '').toUpperCase();
+          const symKey = String(item.symbol || '').replace(/USDT$/, '');
+          const pnl = isFiniteNumber(item.net_pnl) ? Number(item.net_pnl) : 0;
+          const isWin = String(item.outcome || '').toUpperCase() === 'WIN';
+          if (bySide[s]) {
+            bySide[s].n += 1;
+            if (isWin) bySide[s].w += 1;
+            bySide[s].pnl += pnl;
+          }
+          if (symKey) {
+            const prev = bySym.get(symKey) || { n: 0, w: 0, pnl: 0 };
+            prev.n += 1;
+            if (isWin) prev.w += 1;
+            prev.pnl += pnl;
+            bySym.set(symKey, prev);
+          }
+        }
+        const renderChip = (label, stats) => {
+          const wr = stats.n > 0 ? ((stats.w / stats.n) * 100).toFixed(0) + '%' : '--';
+          const cls = stats.pnl > 0 ? 'text-[#38d99f]' : (stats.pnl < 0 ? 'text-[#f8717e]' : 'text-[#9fb0c5]');
+          return '<span class="px-2 py-0.5 rounded-[3px] bg-[#151c27] border border-[#222b38] inline-flex items-center gap-1.5">' +
+            '<span class="font-sans text-[#9fb0c5]">' + escapeHtml(label) + '</span>' +
+            '<span class="' + cls + ' font-semibold">' + escapeHtml(formatMoney(stats.pnl, { signed: true })) + '</span>' +
+            '<span class="text-[#7f91a8]">' + stats.n + '笔 · ' + wr + '</span>' +
+          '</span>';
+        };
+        const chips = [];
+        if (bySide.LONG.n > 0) chips.push(renderChip('LONG', bySide.LONG));
+        if (bySide.SHORT.n > 0) chips.push(renderChip('SHORT', bySide.SHORT));
+        Array.from(bySym.entries())
+          .sort((a, b) => b[1].n - a[1].n)
+          .slice(0, 5)
+          .forEach(([symKey, stats]) => chips.push(renderChip(symKey, stats)));
+        attrStrip.hidden = chips.length === 0;
+        if (chips.length > 0 && (Object.prototype.hasOwnProperty.call(attrStrip, 'innerHTML') || 'innerHTML' in attrStrip)) {
+          setIfChanged(attrStrip, 'innerHTML', '<span class="font-sans text-[#7f91a8]">绩效归因</span>' + chips.join(''));
+        }
+      }
     }
 
     const summaryEl = typeof getEl === 'function' ? getEl('history-filtered-summary') : global.document.getElementById('history-filtered-summary');

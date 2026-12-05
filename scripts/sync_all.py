@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-突破追多与移动保本系统全量同步流水线 (Master Sync Pipeline)
+主流趋势双向风控系统全量同步流水线 (Master Sync Pipeline)
 -------------------------------------------------------
-1. 扫描 CMC Pro 官方核验候选币池 (< $30M, 4h费率与机会区排序)
+1. 扫描核心白名单观察池 (BTC/ETH/ZEC 多周期趋势、流畅度与 1h ATR)
 2. 更新账户数据分析引擎与量化风控指标 (SQLite)
-3. 执行交易风控与四重预警评测 (新共振/突破/止损/移动锁利)
+3. 执行多空双向风控评测 (趋势切换 / 15m突破 / 1h破线止损 / ATR移动保本)
 """
 
 import argparse
@@ -24,8 +24,8 @@ from config import DEFAULT_DB_PATH, resolve_database_path  # noqa: E402
 STDOUT_HIGHLIGHTS = (
     "✅",
     "🎉",
-    "双核黄金共振",
-    "7天溢出",
+    "状态:",
+    "1h ATR:",
     "总资金净值",
     "账户量化分析",
 )
@@ -84,13 +84,13 @@ def main() -> None:
     child_env["COIN_DATABASE"] = resolved_db
 
     print("=======================================================")
-    print("🚀 启动“突破追多与移动保本系统”同步流水线")
+    print("🚀 启动“主流趋势双向风控系统”同步流水线")
     print(f"🗄️  统一 SQLite 存储: {resolved_db}")
     print("=======================================================\n")
 
     steps: list[tuple[str, list[str]]] = [
         (
-            "扫描 CMC Pro 官方核验候选币池 (< $30M, 4h费率与机会区)",
+            "扫描核心观察池多周期趋势、流畅度与 1h ATR 参数",
             [sys.executable, "scripts/scan_second_leg_pool.py", "--database", resolved_db],
         ),
         (
@@ -102,7 +102,7 @@ def main() -> None:
     if not args.refresh_only:
         steps.append(
             (
-                "执行交易风控与四重预警评测",
+                "执行双向风控与四重预警评测 (15m入场/1h风控/ATR保本)",
                 # trade_alert_daemon.py reads COIN_DATABASE from child_env (no --database CLI flag).
                 [sys.executable, "scripts/trade_alert_daemon.py", "--check-once"],
             )
@@ -115,7 +115,7 @@ def main() -> None:
 
     print("\n=======================================================")
     if all_ok:
-        print("🎉 全部同步完成！纯量化小市值底池、账户指标与机会区已最新！")
+        print("🎉 全部同步完成！核心观察池多周期结构、ATR 风控基准与账户指标已最新！")
     else:
         print("⚠️ 部分步骤存在警告或错误，请检查日志。")
     print("=======================================================")

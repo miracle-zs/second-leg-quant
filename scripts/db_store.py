@@ -26,7 +26,13 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from config import BEIJING_TZ, clean_symbol, open_sqlite_connection  # noqa: E402
+from config import (  # noqa: E402
+    BEIJING_TZ,
+    clean_symbol,
+    normalize_position_side,
+    open_sqlite_connection,
+    position_storage_key,
+)
 
 _SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -500,10 +506,19 @@ def load_open_positions(
         if r_conn is None or not _table_exists(r_conn, "open_positions"):
             return []
         rows = r_conn.execute("SELECT symbol, payload FROM open_positions ORDER BY rowid").fetchall()
-    return [
-        _loads_dict(payload_json, context=f"open_positions[{sym}]")
-        for sym, payload_json in rows
-    ]
+    positions: list[dict[str, object]] = []
+    for key_sym, payload_json in rows:
+        record = _loads_dict(payload_json, context=f"open_positions[{key_sym}]")
+        raw_sym = record.get("symbol") or str(key_sym).split(":")[0]
+        record["symbol"] = clean_symbol(str(raw_sym))
+        raw_side = record.get("side")
+        if raw_side is None and ":" in str(key_sym):
+            raw_side = str(key_sym).split(":", 1)[1]
+        record["side"] = normalize_position_side(
+            str(raw_side) if raw_side is not None else None
+        )
+        positions.append(record)
+    return positions
 
 
 def save_open_positions(
@@ -514,18 +529,22 @@ def save_open_positions(
 ) -> None:
     """
     Persist the full set of currently open positions cleanly (diffing against `open_positions`),
-    never rewriting `position_history`.
+    keyed by `(symbol, side)` (`SYMBOL:LONG` / `SYMBOL:SHORT`) without rewriting `position_history`.
     """
     desired: dict[str, str] = {}
     for pos in positions:
         sym = clean_symbol(str(pos["symbol"]))
         if not sym:
             raise ValueError(f"Position missing valid symbol: {pos!r}")
-        if sym in desired:
-            raise ValueError(f"Duplicate open position symbol: {sym}")
+        raw_side = pos.get("side")
+        side = normalize_position_side(str(raw_side) if raw_side is not None else None)
+        storage_key = position_storage_key(sym, side)
+        if storage_key in desired:
+            raise ValueError(f"Duplicate open position key: {storage_key}")
         record = dict(pos)
         record["symbol"] = sym
-        desired[sym] = _dumps_json(record)
+        record["side"] = side
+        desired[storage_key] = _dumps_json(record)
 
     with _write_conn(database, conn) as w_conn:
         _sync_kv_table(w_conn, "open_positions", "symbol", desired)
@@ -587,12 +606,13 @@ def append_position_history(
 
 
 def default_resonance_state() -> dict[str, object]:
-    """Return a fresh default resonance state structure."""
+    """Return a fresh default resonance/regime state structure."""
     return {
-        "version": 1,
+        "version": 2,
         "initialized": False,
         "last_updated": "",
         "active_resonance_symbols": [],
+        "last_regimes": {},
         "notified_breakout_keys": [],
         "notified_breakout_times": {},
         "history": {},

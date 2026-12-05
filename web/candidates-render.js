@@ -18,55 +18,80 @@
   const priceFlashTimers = new WeakMap();
   const selectedSymByMap = new WeakMap();
 
+  const REGIME_SPECS = {
+    TREND_LONG: {
+      badgeText: '流畅多头',
+      badgeClass: 'sym-res-badge shrink-0 inline-block px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-semibold bg-[#22c58b]/15 text-[#38d99f] border border-[#22c58b]/35',
+      cardAccent: 'border-t-2 border-t-[#22c58b]',
+      rowClass: 'resonance-gold-row candidate-row',
+      actionHint: '15m 下降线突破做多 · 1h 上升线防守',
+    },
+    TREND_SHORT: {
+      badgeText: '流畅空头',
+      badgeClass: 'sym-res-badge shrink-0 inline-block px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-semibold bg-[#f25565]/15 text-[#f8717e] border border-[#f25565]/35',
+      cardAccent: 'border-t-2 border-t-[#f25565]',
+      rowClass: 'resonance-neg-row candidate-row',
+      actionHint: '15m 上升线跌破做空 · 1h 下降线防守',
+    },
+    PULLBACK_LONG: {
+      badgeText: '多头回踩',
+      badgeClass: 'sym-res-badge shrink-0 inline-block px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-semibold bg-[#f0b429]/15 text-[#f5c451] border border-[#f0b429]/35',
+      cardAccent: 'border-t-2 border-t-[#f0b429]',
+      rowClass: 'resonance-gold-row candidate-row',
+      actionHint: '4h多头 / 1h回踩 · 画 15m 下降线等突破',
+    },
+    PULLBACK_SHORT: {
+      badgeText: '空头反抽',
+      badgeClass: 'sym-res-badge shrink-0 inline-block px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-semibold bg-[#f0b429]/15 text-[#f5c451] border border-[#f0b429]/35',
+      cardAccent: 'border-t-2 border-t-[#f0b429]',
+      rowClass: 'resonance-neg-row candidate-row',
+      actionHint: '4h空头 / 1h反抽 · 画 15m 上升线等跌破',
+    },
+    RANGE: {
+      badgeText: '震荡观望',
+      badgeClass: 'sym-res-badge shrink-0 inline-block px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-medium bg-[#151c27] text-[#9fb0c5] border border-[#283446]',
+      cardAccent: 'border-t-2 border-t-[#324055]',
+      rowClass: 'candidate-row',
+      actionHint: '趋势效率偏低 · 保持观望不硬做',
+    },
+  };
+
   function isValidFundingIntervalHours(val) {
     if (!isFiniteNum(val)) return false;
     const num = Number(val);
     return Number.isInteger(num) && num > 0;
   }
 
-  function formatMillions(val) {
+  function formatBillionsOrMillions(val) {
     if (!isFiniteNum(val)) return '--';
-    return '$' + (val / 1e6).toFixed(1) + 'M';
+    const num = Number(val);
+    if (Math.abs(num) >= 1e9) return '$' + (num / 1e9).toFixed(2) + 'B';
+    return '$' + (num / 1e6).toFixed(1) + 'M';
   }
 
-  function getEffectiveSupply(c) {
-    if (isFiniteNum(c.circulating_supply) && c.circulating_supply > 0 && isFiniteNum(c.multiplier) && c.multiplier > 0) {
-      return c.circulating_supply / c.multiplier;
-    }
-    return 0;
+  function classifyCandidate(c) {
+    const regime = typeof c.regime === 'string' && REGIME_SPECS[c.regime] ? c.regime : 'RANGE';
+    c.regime = regime;
+    c.is_trend_long = regime === 'TREND_LONG';
+    c.is_trend_short = regime === 'TREND_SHORT';
+    c.is_pullback = regime === 'PULLBACK_LONG' || regime === 'PULLBACK_SHORT';
+    c.is_range = regime === 'RANGE';
+    c.is_actionable = !c.is_range;
+    c.is_neg_funding = isFiniteNum(c.funding_rate_4h_pct) && Number(c.funding_rate_4h_pct) < 0;
+    c.is_healthy_funding = isFiniteNum(c.funding_rate_4h_pct) && Math.abs(Number(c.funding_rate_4h_pct)) <= 0.03;
   }
 
-  function classifyCandidate(c, highTurnoverThreshold) {
-    const threshold = isFiniteNum(highTurnoverThreshold) && Number(highTurnoverThreshold) > 0
-      ? Number(highTurnoverThreshold)
-      : DEFAULT_HIGH_TURNOVER_THRESHOLD;
-    const isEmaBull = Boolean(c.is_ema_bull);
-    const isHighTr = isFiniteNum(c.turnover_ratio) && Number(c.turnover_ratio) >= threshold;
-    const isNegFr = isFiniteNum(c.funding_rate_4h_pct) && c.funding_rate_4h_pct < 0;
-    const isResonance = isEmaBull && isHighTr;
-    c.is_ema_bull = isEmaBull;
-    c.is_high_turnover = isHighTr;
-    c.is_neg_funding = isNegFr;
-    c.is_resonance = isResonance;
+  function getRegimeSpec(regime) {
+    return REGIME_SPECS[regime] || REGIME_SPECS.RANGE;
   }
 
   function getFundingClass(fr4h) {
     if (!isFiniteNum(fr4h)) return 'sym-fr-4h font-mono tabular-nums text-[#7f91a8]';
-    if (fr4h <= -0.025) return 'sym-fr-4h font-mono tabular-nums text-[#f8717e] font-bold';
-    if (fr4h < 0) return 'sym-fr-4h font-mono tabular-nums text-[#f8717e]';
+    const val = Number(fr4h);
+    if (val <= -0.025) return 'sym-fr-4h font-mono tabular-nums text-[#f8717e] font-bold';
+    if (val >= 0.03) return 'sym-fr-4h font-mono tabular-nums text-[#f5c451] font-semibold';
+    if (val < 0) return 'sym-fr-4h font-mono tabular-nums text-[#f8717e]';
     return 'sym-fr-4h font-mono tabular-nums text-[#9fb0c5]';
-  }
-
-  function getTurnoverBadgeClass(tr, highTurnoverThreshold) {
-    const threshold = isFiniteNum(highTurnoverThreshold) && Number(highTurnoverThreshold) > 0
-      ? Number(highTurnoverThreshold)
-      : DEFAULT_HIGH_TURNOVER_THRESHOLD;
-    if (!isFiniteNum(tr)) return 'text-[#7f91a8]';
-    if (tr >= 5.0) return 'text-[#f1f5f9] font-bold';
-    if (tr >= 2.0) return 'text-[#8ab8ff] font-semibold';
-    if (tr >= threshold) return 'text-[#8ab8ff] font-medium';
-    if (tr >= 0.8) return 'text-[#9fb0c5]';
-    return 'text-[#7f91a8]';
   }
 
   function getPosBarColor(posPct) {
@@ -74,16 +99,6 @@
     if (posPct <= 25) return 'bg-[#22c58b]';
     if (posPct >= 75) return 'bg-[#f0b429]';
     return 'bg-[#3b82f6]';
-  }
-
-  function getRowClass(c) {
-    if (c.is_resonance && c.is_neg_funding) {
-      return 'resonance-neg-row candidate-row';
-    }
-    if (c.is_resonance) {
-      return 'resonance-gold-row candidate-row';
-    }
-    return 'candidate-row';
   }
 
   function formatTickerDisplayHtml(sym) {
@@ -95,78 +110,82 @@
   }
 
   function buildIntervalBadge(interval) {
-    if (interval === 1) {
-      return '<span class="text-[10px] font-mono font-semibold text-[#f5c451]" title="每 1 小时结算资金费率">1h</span>';
-    }
-    if (interval === 4) {
-      return '<span class="text-[10px] font-mono text-[#7f91a8]">4h</span>';
-    }
-    if (interval === 8) {
-      return '<span class="text-[10px] font-mono text-[#7f91a8]">8h</span>';
-    }
-    if (isFiniteNum(interval) && interval > 0) {
-      return `<span class="text-[10px] font-mono text-[#7f91a8]">${escapeHtml(interval)}h</span>`;
+    if (isFiniteNum(interval) && Number(interval) > 0) {
+      const cls = Number(interval) === 1 ? 'text-[#f5c451] font-semibold' : 'text-[#7f91a8]';
+      return `<span class="text-[10px] font-mono ${cls}">${escapeHtml(interval)}h</span>`;
     }
     return '<span class="text-[10px] font-mono text-[#7f91a8]">--</span>';
   }
 
-  function buildEmaHtml(c) {
-    if (!isFiniteNum(c.ema5) || !isFiniteNum(c.ema10)) {
-      return '<span class="text-[#7f91a8] text-[11px]">--</span>';
+  function buildTfPill(label, dir) {
+    const norm = String(dir || 'NEUTRAL').toUpperCase();
+    let cls = 'bg-[#151c27] text-[#7f91a8] border-[#283446]';
+    let sym = '·';
+    if (norm === 'BULL') {
+      cls = 'bg-[#22c58b]/12 text-[#38d99f] border-[#22c58b]/30';
+      sym = '↑';
+    } else if (norm === 'BEAR') {
+      cls = 'bg-[#f25565]/12 text-[#f8717e] border-[#f25565]/30';
+      sym = '↓';
     }
-    const diffEma = c.ema5 - c.ema10;
-    const ema5Str = escapeHtml(formatCryptoPrice(c.ema5, { refDiff: diffEma }));
-    const ema10Str = escapeHtml(formatCryptoPrice(c.ema10, { refDiff: diffEma }));
-    const spread = isFiniteNum(c.ema_spread_pct) ? c.ema_spread_pct : null;
-    const spreadText = spread !== null ? escapeHtml(formatSignedPct(spread, 2)) : '--';
+    return `<span class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono tabular-nums ${cls}" title="${escapeHtml(label)} ${escapeHtml(norm)}">${escapeHtml(label)}${sym}</span>`;
+  }
 
-    let dotClass = 'bg-[#4b5c75]';
-    let textClass = 'text-[#7f91a8]';
-    let stateBadge = '';
-    let statePrefix = '未顺势';
-    if (spread !== null && Math.abs(spread) <= 0.35) {
-      dotClass = 'bg-[#f0b429]';
-      textClass = 'text-[#f5c451] font-semibold';
-      stateBadge = '<span class="text-[10px] font-sans font-medium text-[#f5c451]">粘合</span>';
-      statePrefix = 'EMA临界粘合';
-    } else if (c.is_ema_bull) {
-      dotClass = 'bg-[#22c58b]';
-      textClass = 'text-[#38d99f] font-semibold';
-      stateBadge = '<span class="sr-only">多头顺势</span>';
-      statePrefix = '多头顺势';
+  function buildTimeframeMatrixHtml(c) {
+    return `<div class="inline-flex items-center justify-end gap-1 whitespace-nowrap">
+      ${buildTfPill('15m', c.trend_15m)}
+      ${buildTfPill('1h', c.trend_1h)}
+      ${buildTfPill('4h', c.trend_4h)}
+      ${buildTfPill('1d', c.trend_1d)}
+    </div>`;
+  }
+
+  function buildAtrCellHtml(c) {
+    if (!isFiniteNum(c.atr_1h_pct)) {
+      return '<span class="text-[#7f91a8] font-mono text-xs">--</span>';
     }
+    const atrPct = Number(c.atr_1h_pct).toFixed(2) + '%';
+    const actText = isFiniteNum(c.atr_activation_pct) && isFiniteNum(c.atr_lock_pct)
+      ? `+${Number(c.atr_activation_pct).toFixed(2)}% → +${Number(c.atr_lock_pct).toFixed(2)}%`
+      : '--';
+    return `<div class="inline-flex flex-col items-end font-mono tabular-nums">
+      <span class="text-[#f1f5f9] font-semibold">${escapeHtml(atrPct)}</span>
+      <span class="text-[10px] text-[#8ab8ff] mt-0.5">${escapeHtml(actText)}</span>
+    </div>`;
+  }
 
-    return `<div class="inline-flex items-center justify-end gap-1.5 whitespace-nowrap" title="${statePrefix} · EMA5 ${ema5Str} / EMA10 ${ema10Str}">
-      <span class="w-1.5 h-1.5 rounded-full ${dotClass} shrink-0" aria-hidden="true"></span>
-      <span class="text-[11px] font-mono tabular-nums ${textClass}">${spreadText}</span>${stateBadge}
+  function buildSmoothnessHtml(c) {
+    const score = isFiniteNum(c.smoothness_score) ? Number(c.smoothness_score) : null;
+    const adxStr = isFiniteNum(c.adx_1h) ? Number(c.adx_1h).toFixed(1) : '--';
+    const erStr = isFiniteNum(c.er_1h) ? Number(c.er_1h).toFixed(2) : '--';
+    const scoreCls = score === null
+      ? 'text-[#7f91a8]'
+      : (score >= 60 ? 'text-[#38d99f] font-semibold' : (score >= 40 ? 'text-[#f5c451] font-medium' : 'text-[#9fb0c5]'));
+    return `<div class="inline-flex flex-col items-end font-mono tabular-nums">
+      <span class="${scoreCls}">${score !== null ? score + ' 分' : '--'}</span>
+      <span class="text-[10px] text-[#7f91a8] mt-0.5">ADX ${escapeHtml(adxStr)} · ER ${escapeHtml(erStr)}</span>
     </div>`;
   }
 
   function buildDurationHtml(c) {
-    if (!c.is_resonance) {
-      return '<span class="text-[#7f91a8] font-mono text-xs">--</span>';
-    }
-    const entryStr = c.resonance_entry_time ? `<div class="text-[10px] font-mono tabular-nums text-[#7f91a8] mt-0.5">${escapeHtml(c.resonance_entry_time)}</div>` : '';
-    if (!isFiniteNum(c.resonance_duration_hours) || Number(c.resonance_duration_hours) < 0) {
+    const entryStr = c.regime_entry_time
+      ? `<div class="text-[10px] font-mono tabular-nums text-[#7f91a8] mt-0.5">${escapeHtml(c.regime_entry_time)}</div>`
+      : '';
+    if (!isFiniteNum(c.regime_duration_hours) || Number(c.regime_duration_hours) < 0) {
       return `<div><span class="text-[#7f91a8] font-mono text-xs">--</span>${entryStr}</div>`;
     }
-    const resHours = Math.floor(Number(c.resonance_duration_hours));
-    let badge;
-    if (resHours > 0) {
-      if (resHours <= 3) {
-        badge = `<span class="text-[11px] font-sans tabular-nums font-semibold text-[#38d99f] inline-flex items-center justify-end gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[#22c58b]" aria-hidden="true"></span>新进 ${resHours}h</span>`;
-      } else if (resHours <= 12) {
-        badge = `<span class="text-[11px] font-sans tabular-nums font-semibold text-[#f5c451] inline-flex items-center justify-end gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[#f0b429]" aria-hidden="true"></span>活跃 ${resHours}h</span>`;
-      } else {
-        const days = Math.floor(resHours / 24);
-        const remH = resHours % 24;
-        const dStr = days > 0 ? `${days}d ${remH}h` : `${resHours}h`;
-        badge = `<span class="text-[11px] font-sans tabular-nums font-medium text-[#9fb0c5] inline-flex items-center justify-end gap-1.5">驻留 ${escapeHtml(dStr)}</span>`;
-      }
+    const hrs = Math.floor(Number(c.regime_duration_hours));
+    let label;
+    if (hrs === 0) {
+      label = '<span class="text-[11px] font-sans font-semibold text-[#38d99f]">刚切换</span>';
+    } else if (hrs < 24) {
+      label = `<span class="text-[11px] font-mono tabular-nums text-[#f1f5f9]">${hrs}h</span>`;
     } else {
-      badge = '<span class="text-[11px] font-sans font-semibold text-[#38d99f] inline-flex items-center justify-end gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[#22c58b]" aria-hidden="true"></span>刚入圈</span>';
+      const days = Math.floor(hrs / 24);
+      const rem = hrs % 24;
+      label = `<span class="text-[11px] font-mono tabular-nums text-[#9fb0c5]">${days}d ${rem}h</span>`;
     }
-    return `<div>${badge}${entryStr}</div>`;
+    return `<div>${label}${entryStr}</div>`;
   }
 
   function computePositionPct(p, low, high) {
@@ -180,194 +199,192 @@
         return isFiniteNum(c.price) ? c.price : NaN;
       case 'chg':
         return isFiniteNum(c.price_chg_24h) ? c.price_chg_24h : NaN;
-      case 'mc':
-        return isFiniteNum(c.market_cap_usd) ? c.market_cap_usd : NaN;
+      case 'atr':
+        return isFiniteNum(c.atr_1h_pct) ? c.atr_1h_pct : NaN;
+      case 'smooth':
+        return isFiniteNum(c.smoothness_score) ? c.smoothness_score : NaN;
       case 'vol':
         return isFiniteNum(c.volume_24h_usd) ? c.volume_24h_usd : NaN;
-      case 'tr':
-        return isFiniteNum(c.turnover_ratio) ? c.turnover_ratio : NaN;
       case 'fr':
         return isFiniteNum(c.funding_rate_4h_pct) ? c.funding_rate_4h_pct : NaN;
-      case 'ema':
-        return isFiniteNum(c.ema_spread_pct) ? c.ema_spread_pct : NaN;
       case 'duration':
-        return c.is_resonance && isFiniteNum(c.resonance_duration_hours) ? c.resonance_duration_hours : NaN;
+        return isFiniteNum(c.regime_duration_hours) ? c.regime_duration_hours : NaN;
       default:
         return NaN;
     }
   }
 
-  function getResBadgeProps(c) {
-    if (c.is_resonance && c.is_neg_funding) {
-      return {
-        text: '贴水',
-        title: '贴水双核共振',
-        className: 'sym-res-badge shrink-0 inline-block px-1 py-0.5 rounded-[3px] text-[10px] font-sans font-medium bg-[#f25565]/15 text-[#f8717e] border border-[#f25565]/30',
-      };
-    }
-    if (c.is_resonance) {
-      return {
-        text: '共振',
-        title: '顺势高换手共振',
-        className: 'sym-res-badge shrink-0 inline-block px-1 py-0.5 rounded-[3px] text-[10px] font-sans font-medium bg-[#f0b429]/10 text-[#f5c451] border border-[#f0b429]/30',
-      };
-    }
-    return {
-      text: '',
-      title: '',
-      className: 'sym-res-badge hidden',
-    };
-  }
-
-  function pushTop2(pair, item, metric, isMax) {
-    if (pair.length === 0) {
-      pair.push({ item, metric });
-      return;
-    }
-    const betterThan0 = isMax ? metric > pair[0].metric : metric < pair[0].metric;
-    if (betterThan0) {
-      pair[1] = pair[0];
-      pair[0] = { item, metric };
-    } else if (pair.length === 1 || (isMax ? metric > pair[1].metric : metric < pair[1].metric)) {
-      pair[1] = { item, metric };
-    }
-  }
-
-  function updateKpiCards(kpiEls, list, highTurnoverThreshold) {
+  function updateKpiCards(kpiEls, list) {
     const total = list.length;
-    let resonanceCount = 0;
-    let negResCount = 0;
-    let negFrCount = 0;
-    let highTrCount = 0;
-    let emaBullCount = 0;
-    let overflowCount = 0;
-    const sampleResSyms = [];
-    const topNeg = [];
-    const topTr = [];
-    const topEma = [];
+    let longCount = 0;
+    let shortCount = 0;
+    let pullbackCount = 0;
+    let rangeCount = 0;
+    let atrSum = 0;
+    let atrCnt = 0;
+    const allSyms = [];
+    const longSyms = [];
+    const shortSyms = [];
+    const pullbackSyms = [];
+    const rangeSyms = [];
 
     for (let i = 0; i < total; i += 1) {
       const c = list[i];
-      if (c.is_resonance) {
-        resonanceCount += 1;
-        if (c.is_neg_funding) negResCount += 1;
-        if (sampleResSyms.length < 3) sampleResSyms.push(c.symbol.replace(/USDT$/, ''));
+      const base = c.symbol.replace(/USDT$/, '');
+      if (allSyms.length < 5) allSyms.push(base);
+      if (isFiniteNum(c.atr_1h_pct)) {
+        atrSum += Number(c.atr_1h_pct);
+        atrCnt += 1;
       }
-      if (c.is_neg_funding) {
-        negFrCount += 1;
-        if (isFiniteNum(c.funding_rate_4h_pct)) {
-          pushTop2(topNeg, c, Number(c.funding_rate_4h_pct), false);
-        }
-      }
-      if (c.is_high_turnover) {
-        highTrCount += 1;
-        if (isFiniteNum(c.turnover_ratio)) {
-          pushTop2(topTr, c, Number(c.turnover_ratio), true);
-        }
-      }
-      if (c.is_ema_bull) {
-        emaBullCount += 1;
-        if (isFiniteNum(c.ema_spread_pct)) {
-          pushTop2(topEma, c, Number(c.ema_spread_pct), true);
-        }
-      }
-      if (c.is_overflow_7d) {
-        overflowCount += 1;
+      if (c.is_trend_long) {
+        longCount += 1;
+        if (longSyms.length < 3) longSyms.push(base);
+      } else if (c.is_trend_short) {
+        shortCount += 1;
+        if (shortSyms.length < 3) shortSyms.push(base);
+      } else if (c.is_pullback) {
+        pullbackCount += 1;
+        if (pullbackSyms.length < 3) pullbackSyms.push(base);
+      } else {
+        rangeCount += 1;
+        if (rangeSyms.length < 3) rangeSyms.push(base);
       }
     }
 
-    const pureResCount = resonanceCount - negResCount;
-    const sampleRes = sampleResSyms.join(' · ') || '--';
-    const sampleNeg = topNeg
-      .map(({ item }) => `${item.symbol.replace(/USDT$/, '')}(${formatSignedPct(item.funding_rate_4h_pct, 2)})`)
-      .join('、') || '--';
-    const sampleTr = topTr
-      .map(({ item }) => `${item.symbol.replace(/USDT$/, '')}(${Number(item.turnover_ratio).toFixed(1)}x)`)
-      .join('、') || '--';
-    const sampleEma = topEma
-      .map(({ item }) => `${item.symbol.replace(/USDT$/, '')}(${formatSignedPct(item.ema_spread_pct, 1)})`)
-      .join('、') || '--';
-
-    const pctLabel = (cnt) => (total > 0 ? `${((cnt / total) * 100).toFixed(1)}%` : '--');
+    const avgAtr = atrCnt > 0 ? `${(atrSum / atrCnt).toFixed(2)}%` : '--';
+    const pctLabel = (cnt) => (total > 0 ? `${((cnt / total) * 100).toFixed(0)}%` : '--');
     const pctWidth = (cnt) => (total > 0 ? `${Math.min(100, (cnt / total) * 100).toFixed(1)}%` : '0%');
 
-    setIfChanged(kpiEls.resCount, 'textContent', String(resonanceCount));
-    setIfChanged(kpiEls.resSub, 'textContent', `${pureResCount} 黄金 / ${negResCount} 贴水`);
-    setIfChanged(kpiEls.resPct, 'textContent', pctLabel(resonanceCount));
-    if (kpiEls.resBar && kpiEls.resBar.style) setIfChanged(kpiEls.resBar.style, 'width', pctWidth(resonanceCount));
-    if (kpiEls.resSample) {
-      setIfChanged(kpiEls.resSample, 'textContent', `代表: ${sampleRes}`);
-      setIfChanged(kpiEls.resSample, 'title', sampleRes);
-    }
-
-    setIfChanged(kpiEls.negCount, 'textContent', String(negFrCount));
-    setIfChanged(kpiEls.negPct, 'textContent', pctLabel(negFrCount));
-    if (kpiEls.negBar && kpiEls.negBar.style) setIfChanged(kpiEls.negBar.style, 'width', pctWidth(negFrCount));
-    if (kpiEls.negSample) {
-      setIfChanged(kpiEls.negSample, 'textContent', `贴水深: ${sampleNeg}`);
-      setIfChanged(kpiEls.negSample, 'title', sampleNeg);
-    }
-
-    setIfChanged(kpiEls.highTrCount, 'textContent', String(highTrCount));
-    setIfChanged(kpiEls.highTrSub, 'textContent', `换手 ≥ ${highTurnoverThreshold}x`);
-    setIfChanged(kpiEls.highTrPct, 'textContent', pctLabel(highTrCount));
-    if (kpiEls.highTrBar && kpiEls.highTrBar.style) setIfChanged(kpiEls.highTrBar.style, 'width', pctWidth(highTrCount));
-    if (kpiEls.highTrSample) {
-      setIfChanged(kpiEls.highTrSample, 'textContent', `最高: ${sampleTr}`);
-      setIfChanged(kpiEls.highTrSample, 'title', sampleTr);
-    }
-
-    setIfChanged(kpiEls.emaBullCount, 'textContent', String(emaBullCount));
-    setIfChanged(kpiEls.emaBullPct, 'textContent', pctLabel(emaBullCount));
-    if (kpiEls.emaBullBar && kpiEls.emaBullBar.style) setIfChanged(kpiEls.emaBullBar.style, 'width', pctWidth(emaBullCount));
-    if (kpiEls.emaBullSample) {
-      setIfChanged(kpiEls.emaBullSample, 'textContent', `多头: ${sampleEma}`);
-      setIfChanged(kpiEls.emaBullSample, 'title', sampleEma);
-    }
-
     setIfChanged(kpiEls.allCount, 'textContent', String(total));
-    setIfChanged(kpiEls.allSub, 'textContent', `含 ${overflowCount} 溢出跟踪`);
-    if (kpiEls.allSample) {
-      setIfChanged(kpiEls.allSample, 'textContent', '门槛: 市值 < $30M · 7d 溢出 ≤ $80M');
-      setIfChanged(kpiEls.allSample, 'title', 'CMC Pro 流通市值低于 $30M，溢出后保持 7 天跟踪（≤ $80M）');
-    }
+    setIfChanged(kpiEls.allSub, 'textContent', `均 1h ATR ${avgAtr}`);
+    setIfChanged(kpiEls.allSample, 'textContent', allSyms.join(' · ') || '--');
     if (kpiEls.allBar && kpiEls.allBar.style) setIfChanged(kpiEls.allBar.style, 'width', total > 0 ? '100%' : '0%');
+
+    setIfChanged(kpiEls.longCount, 'textContent', String(longCount));
+    setIfChanged(kpiEls.longPct, 'textContent', pctLabel(longCount));
+    setIfChanged(kpiEls.longSample, 'textContent', longSyms.join(' · ') || '暂无');
+    if (kpiEls.longBar && kpiEls.longBar.style) setIfChanged(kpiEls.longBar.style, 'width', pctWidth(longCount));
+
+    setIfChanged(kpiEls.shortCount, 'textContent', String(shortCount));
+    setIfChanged(kpiEls.shortPct, 'textContent', pctLabel(shortCount));
+    setIfChanged(kpiEls.shortSample, 'textContent', shortSyms.join(' · ') || '暂无');
+    if (kpiEls.shortBar && kpiEls.shortBar.style) setIfChanged(kpiEls.shortBar.style, 'width', pctWidth(shortCount));
+
+    setIfChanged(kpiEls.pullbackCount, 'textContent', String(pullbackCount));
+    setIfChanged(kpiEls.pullbackPct, 'textContent', pctLabel(pullbackCount));
+    setIfChanged(kpiEls.pullbackSample, 'textContent', pullbackSyms.join(' · ') || '暂无');
+    if (kpiEls.pullbackBar && kpiEls.pullbackBar.style) setIfChanged(kpiEls.pullbackBar.style, 'width', pctWidth(pullbackCount));
+
+    setIfChanged(kpiEls.rangeCount, 'textContent', String(rangeCount));
+    setIfChanged(kpiEls.rangePct, 'textContent', pctLabel(rangeCount));
+    setIfChanged(kpiEls.rangeSample, 'textContent', rangeSyms.join(' · ') || '暂无');
+    if (kpiEls.rangeBar && kpiEls.rangeBar.style) setIfChanged(kpiEls.rangeBar.style, 'width', pctWidth(rangeCount));
+  }
+
+  function renderCockpitCards(container, list) {
+    if (!container) return;
+    if (!list.length) {
+      container.innerHTML = '';
+      return;
+    }
+    const html = list.map((c) => {
+      const sym = c.symbol;
+      const safeSym = escapeHtml(sym);
+      const tvSym = getTvSymbol(sym);
+      const safeTvSym = escapeHtml(tvSym);
+      const tv15Url = getTvUrl(tvSym, null, '15m');
+      const tv1hUrl = getTvUrl(tvSym, null, '1h');
+      const spec = getRegimeSpec(c.regime);
+
+      const priceStr = escapeHtml(formatCryptoPrice(c.price));
+      const chgCls = isFiniteNum(c.price_chg_24h)
+        ? (c.price_chg_24h > 0 ? 'text-[#38d99f]' : (c.price_chg_24h < 0 ? 'text-[#f8717e]' : 'text-[#f1f5f9]'))
+        : 'text-[#7f91a8]';
+      const chgStr = escapeHtml(formatSignedPct(c.price_chg_24h, 2));
+      const atrStr = isFiniteNum(c.atr_1h_pct) ? `${Number(c.atr_1h_pct).toFixed(2)}%` : '--';
+      const beStr = isFiniteNum(c.atr_activation_pct) && isFiniteNum(c.atr_lock_pct)
+        ? `+${Number(c.atr_activation_pct).toFixed(2)}% → +${Number(c.atr_lock_pct).toFixed(2)}%`
+        : '--';
+      const adxStr = isFiniteNum(c.adx_1h) ? Number(c.adx_1h).toFixed(1) : '--';
+      const erStr = isFiniteNum(c.er_1h) ? Number(c.er_1h).toFixed(2) : '--';
+      const frStr = escapeHtml(formatSignedPct(c.funding_rate_4h_pct, 4));
+      const oiStr = isFiniteNum(c.open_interest_usd) ? formatBillionsOrMillions(c.open_interest_usd) : '--';
+
+      return `<article class="cockpit-card ledger-frame ${spec.cardAccent} p-3.5 flex flex-col justify-between gap-3" data-cockpit-sym="${safeSym}">
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <button type="button" class="btn-preview-kline text-left" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="15m">
+              <span class="text-base font-bold font-sans text-[#f1f5f9] tracking-tight">${escapeHtml(sym.replace(/USDT$/, ''))}</span><span class="text-[11px] font-mono text-[#7f91a8]">USDT</span>
+            </button>
+            <span class="${spec.badgeClass}">${spec.badgeText}</span>
+          </div>
+          <div class="text-right font-mono tabular-nums">
+            <div class="cockpit-price text-base font-bold text-[#f1f5f9] leading-tight">$${priceStr}</div>
+            <div class="cockpit-chg text-[11px] font-semibold ${chgCls}">${chgStr}</div>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 border-y border-[#1c2532] py-2">
+          <span class="text-[11px] font-sans text-[#7f91a8]">多周期方向</span>
+          ${buildTimeframeMatrixHtml(c)}
+        </div>
+
+        <dl class="grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] font-mono tabular-nums">
+          <div>
+            <dt class="font-sans text-[#7f91a8]">1h ATR / 自动保本</dt>
+            <dd class="text-[#f1f5f9] font-semibold mt-0.5">${escapeHtml(atrStr)} <span class="text-[#8ab8ff] font-normal">${escapeHtml(beStr)}</span></dd>
+          </div>
+          <div class="text-right">
+            <dt class="font-sans text-[#7f91a8]">流畅度 (ADX / ER)</dt>
+            <dd class="text-[#f1f5f9] font-semibold mt-0.5">${escapeHtml(adxStr)} <span class="text-[#7f91a8]">/</span> ${escapeHtml(erStr)}</dd>
+          </div>
+          <div>
+            <dt class="font-sans text-[#7f91a8]">4h 折算资费</dt>
+            <dd class="cockpit-fr mt-0.5 ${getFundingClass(c.funding_rate_4h_pct)}">${frStr}</dd>
+          </div>
+          <div class="text-right">
+            <dt class="font-sans text-[#7f91a8]">合约持仓量 OI</dt>
+            <dd class="text-[#9fb0c5] mt-0.5">${escapeHtml(oiStr)}</dd>
+          </div>
+        </dl>
+
+        <div class="flex items-center justify-between gap-1.5 pt-2 border-t border-[#1c2532]">
+          <div class="flex items-center gap-1">
+            <button type="button" class="btn-preview-kline row-micro-btn" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="15m">15m图</button>
+            <button type="button" class="btn-preview-kline row-micro-btn" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="1h">1h图</button>
+          </div>
+          <div class="flex items-center gap-1">
+            <a href="${escapeHtml(tv15Url)}" target="_blank" rel="noopener noreferrer" class="btn-primary-cobalt px-2 py-0.5 rounded-[3px] text-[11px] inline-flex items-center gap-1" title="在 TradingView 15m 画入场线"><span>TV 15m</span>${EXT_ARROW_SVG}</a>
+            <a href="${escapeHtml(tv1hUrl)}" target="_blank" rel="noopener noreferrer" class="row-micro-btn" title="在 TradingView 1h 画防守线"><span>TV 1h</span>${EXT_ARROW_SVG}</a>
+          </div>
+        </div>
+      </article>`;
+    }).join('');
+    container.innerHTML = html;
+  }
+
+  function syncCockpitCardPrice(container, c) {
+    if (!container) return;
+    const card = container.querySelector(`[data-cockpit-sym="${c.symbol}"]`);
+    if (!card) return;
+    const priceEl = card.querySelector('.cockpit-price');
+    const chgEl = card.querySelector('.cockpit-chg');
+    const frEl = card.querySelector('.cockpit-fr');
+    if (priceEl && isFiniteNum(c.price)) {
+      setIfChanged(priceEl, 'textContent', '$' + formatCryptoPrice(c.price));
+    }
+    if (chgEl && isFiniteNum(c.price_chg_24h)) {
+      setIfChanged(chgEl, 'textContent', formatSignedPct(c.price_chg_24h, 2));
+      const chgCls = c.price_chg_24h > 0 ? 'text-[#38d99f]' : (c.price_chg_24h < 0 ? 'text-[#f8717e]' : 'text-[#f1f5f9]');
+      setIfChanged(chgEl, 'className', `cockpit-chg text-[11px] font-semibold ${chgCls}`);
+    }
+    if (frEl && isFiniteNum(c.funding_rate_4h_pct)) {
+      setIfChanged(frEl, 'textContent', formatSignedPct(c.funding_rate_4h_pct, 4));
+      setIfChanged(frEl, 'className', `cockpit-fr mt-0.5 ${getFundingClass(c.funding_rate_4h_pct)}`);
+    }
   }
 
   function extractRowRefs(rowEl) {
-    const cells = rowEl.cells;
-    if (cells && cells.length >= 11) {
-      const symWrap = cells[1].firstElementChild;
-      const priceCell = cells[3];
-      const posBoxEl = priceCell.children[1] || null;
-      const posTrack = posBoxEl ? posBoxEl.firstElementChild : null;
-      const mcCell = cells[5];
-      const trCell = cells[7];
-      const frCell = cells[8];
-      const frTop = frCell.firstElementChild;
-      return {
-        rowEl,
-        dirty: false,
-        lastValues: null,
-        rankEl: cells[0],
-        resBadgeEl: symWrap ? symWrap.children[1] || null : null,
-        priceEl: priceCell.firstElementChild,
-        posBoxEl,
-        posBarEl: posTrack ? posTrack.firstElementChild : null,
-        posTextEl: posBoxEl ? posBoxEl.children[1] || null : null,
-        chgEl: cells[4],
-        mcValEl: mcCell.firstElementChild
-          ? (mcCell.firstElementChild.classList && mcCell.firstElementChild.classList.contains('sym-mc-val')
-            ? mcCell.firstElementChild
-            : (mcCell.firstElementChild.firstElementChild || (mcCell.querySelector ? mcCell.querySelector('.sym-mc-val') : null)))
-          : (mcCell.querySelector ? mcCell.querySelector('.sym-mc-val') : null),
-        volEl: cells[6],
-        trBadgeEl: trCell.firstElementChild,
-        fr4hEl: frTop ? frTop.firstElementChild : null,
-        frSettleEl: frCell.children[1] || null,
-        durationEl: cells[10],
-      };
-    }
     return {
       rowEl,
       dirty: false,
@@ -379,25 +396,23 @@
       posBarEl: rowEl.querySelector('.sym-pos-bar'),
       posTextEl: rowEl.querySelector('.sym-pos-text'),
       chgEl: rowEl.querySelector('.sym-chg'),
-      mcValEl: rowEl.querySelector('.sym-mc-val'),
       volEl: rowEl.querySelector('.sym-vol'),
-      trBadgeEl: rowEl.querySelector('.sym-tr span'),
       fr4hEl: rowEl.querySelector('.sym-fr-4h'),
       frSettleEl: rowEl.querySelector('.sym-fr-settle'),
       durationEl: rowEl.querySelector('.sym-duration'),
     };
   }
 
-  function renderTableRows(tableBody, list, rowRefsBySym, highTurnoverThreshold) {
+  function renderTableRows(tableBody, list, rowRefsBySym) {
     if (!tableBody) return;
     rowRefsBySym.clear();
     selectedSymByMap.delete(rowRefsBySym);
 
     const emptyRowHtml = `
       <tr id="empty-search-row" class="hidden">
-        <td colspan="11" class="py-14 text-center text-[#9fb0c5] font-sans">
-          <div id="empty-state-title" class="text-sm font-semibold text-[#f1f5f9]">当前筛选下无匹配合约</div>
-          <div id="empty-state-hint" class="text-xs text-[#7f91a8] mt-1">按 <kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">Esc</kbd> 清空搜索词或点击下方按钮重置筛选</div>
+        <td colspan="11" class="py-12 text-center text-[#9fb0c5] font-sans">
+          <div id="empty-state-title" class="text-sm font-semibold text-[#f1f5f9]">当前筛选下无匹配标的</div>
+          <div id="empty-state-hint" class="text-xs text-[#7f91a8] mt-1">按 <kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">Esc</kbd> 或点击重置恢复全部核心标的</div>
           <button type="button" id="btn-empty-reset-filter" class="retry-candidates-btn px-3 py-1.5 bg-[#151c27] hover:bg-[#1d2736] text-[#f1f5f9] rounded-[4px] border border-[#283446] hover:border-[#3b4d66] text-xs font-medium transition-colors">重置筛选</button>
         </td>
       </tr>`;
@@ -407,8 +422,9 @@
       const safeSym = escapeHtml(sym);
       const tvSym = getTvSymbol(sym);
       const safeTvSym = escapeHtml(tvSym);
-      const tvUrl = getTvUrl(tvSym, null, '15m');
-      const binanceUrl = `https://www.binance.com/zh-CN/futures/${encodeURIComponent(sym)}`;
+      const tv15Url = getTvUrl(tvSym, null, '15m');
+      const tv1hUrl = getTvUrl(tvSym, null, '1h');
+      const spec = getRegimeSpec(c.regime);
 
       const pStr = escapeHtml(formatCryptoPrice(c.price));
       const lowStr = escapeHtml(formatCryptoPrice(c.low_24h));
@@ -425,22 +441,7 @@
         ? (c.price_chg_24h > 0 ? 'text-[#38d99f] font-semibold' : (c.price_chg_24h < 0 ? 'text-[#f8717e] font-semibold' : 'text-[#f1f5f9] font-medium'))
         : 'text-[#7f91a8]';
       const chgText = escapeHtml(formatSignedPct(c.price_chg_24h, 2));
-
-      const mcStr = escapeHtml(formatMillions(c.market_cap_usd));
-      let mcHtml;
-      if (c.is_overflow_7d) {
-        const daysLeft = isFiniteNum(c.overflow_days_left) ? c.overflow_days_left.toFixed(1) : '--';
-        mcHtml = `<div class="inline-flex flex-col items-end">
-          <div class="text-[#f5c451] font-mono tabular-nums font-semibold sym-mc-val">${mcStr}</div>
-          <span class="text-[10px] font-sans tabular-nums text-[#f5c451]/80 mt-0.5" title="曾落入 $30M 以下底池，市值溢出后保持 7 天跟踪">7d 溢出 · ${escapeHtml(daysLeft)}d</span>
-        </div>`;
-      } else {
-        mcHtml = `<div class="text-[#f1f5f9] font-mono tabular-nums sym-mc-val">${mcStr}</div>`;
-      }
-
-      const volStr = escapeHtml(formatMillions(c.volume_24h_usd));
-      const trStr = isFiniteNum(c.turnover_ratio) ? c.turnover_ratio.toFixed(2) + 'x' : '--';
-      const trClass = getTurnoverBadgeClass(c.turnover_ratio, highTurnoverThreshold);
+      const volStr = escapeHtml(formatBillionsOrMillions(c.volume_24h_usd));
 
       const validInterval = isValidFundingIntervalHours(c.funding_interval_hours);
       const fr4hStr = escapeHtml(formatSignedPct(c.funding_rate_4h_pct, 4));
@@ -448,20 +449,19 @@
       const frColor = getFundingClass(c.funding_rate_4h_pct);
       const cycleBadge = buildIntervalBadge(c.funding_interval_hours);
       const showSettleNote = (!validInterval || c.funding_interval_hours !== 4) && isFiniteNum(c.funding_rate_pct);
-      const resBadge = getResBadgeProps(c);
 
-      return `<tr class="${getRowClass(c)}" data-sym="${safeSym}" data-tv-sym="${safeTvSym}">
+      return `<tr class="${spec.rowClass}" data-sym="${safeSym}" data-tv-sym="${safeTvSym}">
         <td class="py-2.5 px-2 text-center text-[#7f91a8] font-mono tabular-nums text-[11px] sym-rank sticky-rank-col">${idx + 1}</td>
-        <th scope="row" class="py-2 px-3 font-normal sticky-col" style="inset-inline-start: 2.25rem; min-width: 112px; max-width: clamp(112px, 34vw, 190px);">
-          <div class="flex items-center gap-1" style="min-width: 0;">
-            <button type="button" class="btn-preview-kline row-symbol-btn" style="max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" title="预览 ${safeSym} K线图表">${formatTickerDisplayHtml(sym)}</button>
-            <span class="${resBadge.className}"${resBadge.title ? ` title="${resBadge.title}"` : ''}>${resBadge.text}</span>
+        <th scope="row" class="py-2 px-3 font-normal sticky-col" style="inset-inline-start: 2.25rem; min-width: 120px;">
+          <div class="flex items-center gap-1.5" style="min-width: 0;">
+            <button type="button" class="btn-preview-kline row-symbol-btn" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" title="预览 ${safeSym} K线图表">${formatTickerDisplayHtml(sym)}</button>
+            <span class="${spec.badgeClass}" title="${escapeHtml(spec.actionHint)}">${spec.badgeText}</span>
           </div>
         </th>
         <td class="py-2 px-2.5 whitespace-nowrap font-sans col-actions">
           <div class="flex items-center gap-1">
-            <a href="${escapeHtml(tvUrl)}" target="_blank" rel="noopener noreferrer" class="row-micro-btn" title="在新标签页打开 ${safeSym} TradingView 15m 专属画线布局"><span>TV</span>${EXT_ARROW_SVG}</a>
-            <a href="${escapeHtml(binanceUrl)}" target="_blank" rel="noopener noreferrer" class="row-micro-btn" title="在新标签页打开 ${safeSym} 币安永续合约盘口"><span>币安</span>${EXT_ARROW_SVG}</a>
+            <a href="${escapeHtml(tv15Url)}" target="_blank" rel="noopener noreferrer" class="row-micro-btn" title="TradingView 15m 画入场线"><span>15m</span>${EXT_ARROW_SVG}</a>
+            <a href="${escapeHtml(tv1hUrl)}" target="_blank" rel="noopener noreferrer" class="row-micro-btn" title="TradingView 1h 画防守线"><span>1h</span>${EXT_ARROW_SVG}</a>
             <button type="button" class="btn-copy-sym row-micro-btn" data-copy="${safeTvSym}" data-label="复制" title="复制 TV 代码 (${safeTvSym})">复制</button>
           </div>
         </td>
@@ -475,33 +475,30 @@
           </div>
         </td>
         <td class="py-2.5 px-2.5 font-mono tabular-nums sym-chg whitespace-nowrap text-right ${chgClass}">${chgText}</td>
-        <td class="py-2.5 px-2.5 whitespace-nowrap text-right border-l border-[#1c2532]">${mcHtml}</td>
-        <td class="py-2.5 px-2.5 text-[#9fb0c5] font-mono tabular-nums sym-vol whitespace-nowrap text-right">${volStr}</td>
-        <td class="py-2.5 px-2.5 sym-tr font-mono tabular-nums whitespace-nowrap text-right"><span class="${trClass}">${escapeHtml(trStr)}</span></td>
-        <td class="py-2.5 px-2.5 sym-fr whitespace-nowrap text-right border-l border-[#1c2532]">
+        <td class="py-2.5 px-2.5 whitespace-nowrap text-right border-l border-[#1c2532]">${buildTimeframeMatrixHtml(c)}</td>
+        <td class="py-2.5 px-2.5 whitespace-nowrap text-right border-l border-[#1c2532]">${buildAtrCellHtml(c)}</td>
+        <td class="py-2.5 px-2.5 whitespace-nowrap text-right">${buildSmoothnessHtml(c)}</td>
+        <td class="py-2.5 px-2.5 text-[#9fb0c5] font-mono tabular-nums sym-vol whitespace-nowrap text-right border-l border-[#1c2532]">${volStr}</td>
+        <td class="py-2.5 px-2.5 sym-fr whitespace-nowrap text-right">
           <div class="inline-flex items-center justify-end gap-1">
             <span class="${frColor}">${fr4hStr}</span>
             ${cycleBadge}
           </div>
           <div class="text-[10px] text-[#7f91a8] font-mono tabular-nums sym-fr-settle mt-0.5${showSettleNote ? '' : ' hidden'}">${showSettleNote ? `单期 ${frSettleStr}` : ''}</div>
         </td>
-        <td class="py-2.5 px-2.5 font-sans whitespace-nowrap text-right">${buildEmaHtml(c)}</td>
         <td class="py-2.5 px-2.5 font-sans whitespace-nowrap text-right sym-duration border-l border-[#1c2532]">${buildDurationHtml(c)}</td>
       </tr>`;
     }).join('');
 
     tableBody.innerHTML = emptyRowHtml + rowsHtml;
 
-    const candidateRows = tableBody.children && tableBody.children.length > 1
-      ? tableBody.children
-      : tableBody.querySelectorAll('tr.candidate-row');
+    const candidateRows = tableBody.querySelectorAll('tr.candidate-row');
     for (let i = 0; i < candidateRows.length; i += 1) {
       const rowEl = candidateRows[i];
-      if (!rowEl || typeof rowEl.getAttribute !== 'function') continue;
       const sym = rowEl.getAttribute('data-sym');
       if (!sym) continue;
       const refs = extractRowRefs(rowEl);
-      const cand = list[rowRefsBySym.size];
+      const cand = list[i];
       if (cand && cand.symbol === sym) {
         refs.lastValues = {
           price: cand.price,
@@ -509,8 +506,6 @@
           high_24h: cand.high_24h,
           price_chg_24h: cand.price_chg_24h,
           volume_24h_usd: cand.volume_24h_usd,
-          market_cap_usd: cand.market_cap_usd,
-          turnover_ratio: cand.turnover_ratio,
           funding_rate_4h_pct: cand.funding_rate_4h_pct,
           funding_rate_pct: cand.funding_rate_pct,
           funding_interval_hours: cand.funding_interval_hours,
@@ -521,39 +516,21 @@
   }
 
   function triggerPriceFlash(priceEl, isUp) {
-    if (!priceEl) return;
-    if (priceEl.classList && typeof priceEl.classList.add === 'function') {
-      const flashClass = isUp ? 'price-flash-up' : 'price-flash-down';
-      const prevTimer = priceFlashTimers.get(priceEl);
-      if (prevTimer) {
-        clearTimeout(prevTimer);
-        priceFlashTimers.delete(priceEl);
-      }
-      const hadSameClass = typeof priceEl.classList.contains === 'function' && priceEl.classList.contains(flashClass);
-      priceEl.classList.remove('price-flash-up', 'price-flash-down');
-      const applyCls = () => {
-        priceEl.classList.add(flashClass);
-        const tid = setTimeout(() => {
-          priceEl.classList.remove('price-flash-up', 'price-flash-down');
-          priceFlashTimers.delete(priceEl);
-        }, 520);
-        if (tid && typeof tid.unref === 'function') tid.unref();
-        priceFlashTimers.set(priceEl, tid);
-      };
-      if (hadSameClass && typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(applyCls);
-      } else {
-        applyCls();
-      }
-    } else if (typeof priceEl.animate === 'function') {
-      priceEl.animate(
-        [
-          { color: isUp ? '#38d99f' : '#f8717e' },
-          { color: '#f1f5f9' },
-        ],
-        { duration: 480, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }
-      );
+    if (!priceEl || !priceEl.classList) return;
+    const flashClass = isUp ? 'price-flash-up' : 'price-flash-down';
+    const prevTimer = priceFlashTimers.get(priceEl);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      priceFlashTimers.delete(priceEl);
     }
+    priceEl.classList.remove('price-flash-up', 'price-flash-down');
+    priceEl.classList.add(flashClass);
+    const tid = setTimeout(() => {
+      priceEl.classList.remove('price-flash-up', 'price-flash-down');
+      priceFlashTimers.delete(priceEl);
+    }, 520);
+    if (tid && typeof tid.unref === 'function') tid.unref();
+    priceFlashTimers.set(priceEl, tid);
   }
 
   function syncRowDom(c, refs, opts) {
@@ -561,11 +538,8 @@
     const {
       animatePrice = false,
       prevPrice = undefined,
-      prevRes = c.is_resonance,
-      prevNegFr = c.is_neg_funding,
       flashBudget = null,
       prefersReducedMotion = false,
-      highTurnoverThreshold = DEFAULT_HIGH_TURNOVER_THRESHOLD,
     } = opts || {};
     const last = refs.lastValues;
 
@@ -591,12 +565,6 @@
       if (refs.posTextEl) {
         setIfChanged(refs.posTextEl, 'textContent', posPct !== null ? `${Math.round(posPct)}%` : '--');
       }
-      if (refs.posBoxEl && isFiniteNum(c.low_24h) && isFiniteNum(c.high_24h) && posPct !== null) {
-        const nextTitle = `24h振幅区间: ${formatCryptoPrice(c.low_24h)} ~ ${formatCryptoPrice(c.high_24h)} (现价分位: ${Math.round(posPct)}%)`;
-        if (refs.posBoxEl.getAttribute('title') !== nextTitle) {
-          refs.posBoxEl.setAttribute('title', nextTitle);
-        }
-      }
     }
 
     if ((!last || last.price_chg_24h !== c.price_chg_24h) && isFiniteNum(c.price_chg_24h) && refs.chgEl) {
@@ -608,14 +576,7 @@
     }
 
     if ((!last || last.volume_24h_usd !== c.volume_24h_usd) && isFiniteNum(c.volume_24h_usd) && refs.volEl) {
-      setIfChanged(refs.volEl, 'textContent', formatMillions(c.volume_24h_usd));
-    }
-    if ((!last || last.market_cap_usd !== c.market_cap_usd) && isFiniteNum(c.market_cap_usd) && refs.mcValEl) {
-      setIfChanged(refs.mcValEl, 'textContent', formatMillions(c.market_cap_usd));
-    }
-    if ((!last || last.turnover_ratio !== c.turnover_ratio) && isFiniteNum(c.turnover_ratio) && refs.trBadgeEl) {
-      setIfChanged(refs.trBadgeEl, 'textContent', c.turnover_ratio.toFixed(2) + 'x');
-      setIfChanged(refs.trBadgeEl, 'className', getTurnoverBadgeClass(c.turnover_ratio, highTurnoverThreshold));
+      setIfChanged(refs.volEl, 'textContent', formatBillionsOrMillions(c.volume_24h_usd));
     }
 
     if (
@@ -635,28 +596,9 @@
         }
       }
       if (refs.fr4hEl) {
-        const nextFr4hText = isFiniteNum(c.funding_rate_4h_pct) ? formatSignedPct(c.funding_rate_4h_pct, 4) : '--';
-        setIfChanged(refs.fr4hEl, 'textContent', nextFr4hText);
+        setIfChanged(refs.fr4hEl, 'textContent', isFiniteNum(c.funding_rate_4h_pct) ? formatSignedPct(c.funding_rate_4h_pct, 4) : '--');
         setIfChanged(refs.fr4hEl, 'className', getFundingClass(c.funding_rate_4h_pct));
-        if (!isFiniteNum(c.funding_rate_4h_pct) && !validInterval && isFiniteNum(c.funding_rate_pct)) {
-          setIfChanged(refs.fr4hEl, 'title', '缺少有效结算周期，暂无法折算 4h 费率');
-        } else if (refs.fr4hEl.title) {
-          setIfChanged(refs.fr4hEl, 'title', '');
-        }
       }
-    }
-
-    if (prevRes !== c.is_resonance || prevNegFr !== c.is_neg_funding) {
-      if (refs.rowEl) setIfChanged(refs.rowEl, 'className', getRowClass(c));
-      if (refs.resBadgeEl) {
-        const badge = getResBadgeProps(c);
-        setIfChanged(refs.resBadgeEl, 'className', badge.className);
-        setIfChanged(refs.resBadgeEl, 'textContent', badge.text);
-        setIfChanged(refs.resBadgeEl, 'title', badge.title);
-      }
-    }
-    if (refs.durationEl && prevRes !== c.is_resonance) {
-      refs.durationEl.innerHTML = buildDurationHtml(c);
     }
 
     refs.lastValues = {
@@ -665,8 +607,6 @@
       high_24h: c.high_24h,
       price_chg_24h: c.price_chg_24h,
       volume_24h_usd: c.volume_24h_usd,
-      market_cap_usd: c.market_cap_usd,
-      turnover_ratio: c.turnover_ratio,
       funding_rate_4h_pct: c.funding_rate_4h_pct,
       funding_rate_pct: c.funding_rate_pct,
       funding_interval_hours: c.funding_interval_hours,
@@ -702,77 +642,32 @@
     }
     const hiddenOrderDirty = visibleEntries.length < candidatesState.length;
 
-    const domVisibleRows = [];
-    const childList = tableBody.children && tableBody.children.length > 0
-      ? tableBody.children
-      : tableBody.querySelectorAll('tr.candidate-row');
-    for (let i = 0; i < childList.length; i += 1) {
-      const rowEl = childList[i];
-      if (
-        rowEl &&
-        rowEl.id !== 'empty-search-row' &&
-        rowEl.style &&
-        rowEl.style.display !== 'none'
-      ) {
-        domVisibleRows.push(rowEl);
-      }
-    }
-
-    let orderChanged = domVisibleRows.length !== visibleEntries.length;
-    if (!orderChanged) {
-      for (let i = 0; i < visibleEntries.length; i += 1) {
-        if (domVisibleRows[i] !== visibleEntries[i].refs.rowEl) {
-          orderChanged = true;
-          break;
-        }
-      }
-    }
-
-    if (orderChanged) {
-      if (typeof tableBody.moveBefore === 'function') {
-        visibleEntries.forEach(({ refs }) => {
-          tableBody.moveBefore(refs.rowEl, null);
-        });
-      } else {
-        const frag = global.document.createDocumentFragment();
-        visibleEntries.forEach(({ refs }) => {
-          frag.appendChild(refs.rowEl);
-        });
-        tableBody.appendChild(frag);
-      }
-    }
-
-    for (let i = 0; i < visibleEntries.length; i += 1) {
-      setIfChanged(visibleEntries[i].refs.rankEl, 'textContent', String(i + 1));
-    }
+    const frag = global.document.createDocumentFragment();
+    visibleEntries.forEach(({ refs }, i) => {
+      frag.appendChild(refs.rowEl);
+      setIfChanged(refs.rankEl, 'textContent', String(i + 1));
+    });
+    tableBody.appendChild(frag);
     return hiddenOrderDirty;
   }
 
   function matchesCandidateFilter(c, filterState) {
     const q = (filterState.searchQuery || '').trim().toUpperCase();
     if (q && !c.symbol.toUpperCase().includes(q)) return false;
-    if (filterState.onlyFreshResonance) {
-      if (!c.is_resonance || !isFiniteNum(c.resonance_duration_hours)) return false;
-      const hrs = Number(c.resonance_duration_hours);
-      if (hrs < 0 || hrs > 3) return false;
-    }
-    if (filterState.onlyHealthyFunding) {
-      if (!isFiniteNum(c.funding_rate_4h_pct) || Number(c.funding_rate_4h_pct) < 0) return false;
-    }
+    if (filterState.onlyFreshResonance && !c.is_actionable) return false;
+    if (filterState.onlyHealthyFunding && !c.is_healthy_funding) return false;
     const zone = filterState.currentZone;
-    if (zone === 'resonance') return c.is_resonance;
-    if (zone === 'neg_fr') return c.is_neg_funding;
-    if (zone === 'high_tr') return c.is_high_turnover;
-    if (zone === 'ema_bull') return c.is_ema_bull;
+    if (zone === 'trend_long') return c.is_trend_long;
+    if (zone === 'trend_short') return c.is_trend_short;
+    if (zone === 'pullback') return c.is_pullback;
+    if (zone === 'range') return c.is_range;
     return true;
   }
 
   function clearSelectedRowEl(rowEl) {
     if (!rowEl || typeof rowEl.removeAttribute !== 'function') return;
-    if (typeof rowEl.hasAttribute !== 'function' || rowEl.hasAttribute('data-selected')) {
-      rowEl.removeAttribute('data-selected');
-      rowEl.removeAttribute('aria-selected');
-    }
+    rowEl.removeAttribute('data-selected');
+    rowEl.removeAttribute('aria-selected');
   }
 
   function syncRowSelection(rowRefsBySym, sym, opts) {
@@ -789,16 +684,12 @@
       }
     }
 
-    if (hasTracked) {
-      if (prevSym && prevSym !== nextSelectedSym) {
-        const prevRefs = rowRefsBySym.get(prevSym);
-        if (prevRefs && prevRefs.rowEl) clearSelectedRowEl(prevRefs.rowEl);
-      }
-    } else {
+    if (hasTracked && prevSym && prevSym !== nextSelectedSym) {
+      const prevRefs = rowRefsBySym.get(prevSym);
+      if (prevRefs && prevRefs.rowEl) clearSelectedRowEl(prevRefs.rowEl);
+    } else if (!hasTracked) {
       rowRefsBySym.forEach((refs, rowSym) => {
-        if (rowSym !== nextSelectedSym && refs && refs.rowEl) {
-          clearSelectedRowEl(refs.rowEl);
-        }
+        if (rowSym !== nextSelectedSym && refs && refs.rowEl) clearSelectedRowEl(refs.rowEl);
       });
     }
 
@@ -815,11 +706,10 @@
         }
       }
     }
-
     selectedSymByMap.set(rowRefsBySym, nextSelectedSym);
   }
 
-  function applyLiveTickerToCandidate(c, t, pr, prevPriceBySym, highTurnoverThreshold) {
+  function applyLiveTickerToCandidate(c, t, pr, prevPriceBySym) {
     const sym = c.symbol;
     let oldPrice;
     if (t) {
@@ -828,38 +718,28 @@
       const highVal = parseFloat(t.highPrice);
       const lowVal = parseFloat(t.lowPrice);
       const volVal = parseFloat(t.quoteVolume);
-      if (!isFiniteNum(pVal) || pVal <= 0 || !isFiniteNum(chgVal) || !isFiniteNum(highVal) || highVal <= 0 || !isFiniteNum(lowVal) || lowVal <= 0 || !isFiniteNum(volVal) || volVal < 0) {
-        global.console.warn('Malformed Binance ticker24hr fields for ' + sym + ':', t);
-      }
       if (isFiniteNum(pVal) && pVal > 0) {
         oldPrice = prevPriceBySym.get(sym);
         prevPriceBySym.set(sym, pVal);
         c.price = pVal;
+        if (isFiniteNum(c.open_interest) && c.open_interest >= 0) {
+          c.open_interest_usd = c.open_interest * pVal;
+        }
       }
       if (isFiniteNum(highVal) && highVal > 0) c.high_24h = highVal;
       if (isFiniteNum(lowVal) && lowVal > 0) c.low_24h = lowVal;
       if (isFiniteNum(chgVal)) c.price_chg_24h = chgVal;
       if (isFiniteNum(volVal) && volVal >= 0) c.volume_24h_usd = volVal;
-      const cs = getEffectiveSupply(c);
-      if (cs > 0 && isFiniteNum(c.price) && c.price > 0) {
-        const currentMcap = c.price * cs;
-        c.market_cap_usd = currentMcap;
-        if (isFiniteNum(c.volume_24h_usd) && c.volume_24h_usd >= 0 && currentMcap > 0) {
-          c.turnover_ratio = c.volume_24h_usd / currentMcap;
-        }
-      }
     }
     if (pr) {
       const settleVal = parseFloat(pr.lastFundingRate) * 100;
       const interval = c.funding_interval_hours;
-      if (!isFiniteNum(settleVal)) {
-        global.console.warn('Malformed Binance premiumIndex lastFundingRate for ' + sym + ':', pr);
-      } else {
+      if (isFiniteNum(settleVal)) {
         c.funding_rate_pct = settleVal;
         c.funding_rate_4h_pct = isValidFundingIntervalHours(interval) ? settleVal * (4.0 / Number(interval)) : null;
       }
     }
-    classifyCandidate(c, highTurnoverThreshold);
+    classifyCandidate(c);
     return oldPrice;
   }
 
@@ -873,40 +753,40 @@
     const emptyResetBtn = globalDoc.getElementById('btn-empty-reset-filter');
     const isBackendEmpty = totalCount === 0;
     if (emptyTitleEl) {
-      setIfChanged(emptyTitleEl, 'textContent', isBackendEmpty ? '当前候选底池暂无符合策略标的' : '当前筛选下无匹配合约');
+      setIfChanged(emptyTitleEl, 'textContent', isBackendEmpty ? '观察池快照尚未生成' : '当前筛选下无匹配标的');
     }
     if (emptyHintEl) {
       emptyHintEl.innerHTML = isBackendEmpty
-        ? '后台扫描每小时更新，可点击右上角「刷新」手动同步'
-        : '按 <kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">Esc</kbd> 清空搜索词或点击下方按钮重置筛选';
+        ? '请先执行后台扫描生成观察池快照，或点击右上角「刷新」重试'
+        : '按 <kbd class="px-1.5 py-0.5 bg-[#151c27] rounded-[3px] border border-[#283446] font-mono text-[#9fb0c5]">Esc</kbd> 或点击重置恢复全部核心标的';
     }
     if (emptyResetBtn && emptyResetBtn.classList) {
       emptyResetBtn.classList.toggle('hidden', isBackendEmpty);
     }
   }
 
-  function collectNewlyEnteredResonance(list, prevSet, hasLoadedOnce) {
-    const currentSet = new Set();
-    for (let i = 0; i < list.length; i += 1) {
-      if (list[i].is_resonance) currentSet.add(list[i].symbol);
-    }
+  function collectNewlyEnteredResonance(list, prevMap, hasLoadedOnce) {
+    const currentMap = new Map();
     const entered = [];
-    if (hasLoadedOnce) {
-      currentSet.forEach((sym) => {
-        if (!prevSet.has(sym)) entered.push(sym);
-      });
+    for (let i = 0; i < list.length; i += 1) {
+      const c = list[i];
+      currentMap.set(c.symbol, c.regime);
+      if (hasLoadedOnce && c.is_actionable && prevMap.get(c.symbol) !== c.regime) {
+        entered.push(`${c.symbol.replace(/USDT$/, '')}(${getRegimeSpec(c.regime).badgeText})`);
+      }
     }
-    return { currentSet, entered };
+    return { currentSet: currentMap, entered };
   }
 
   global.SecondLegCandidatesRender = Object.freeze({
     DEFAULT_HIGH_TURNOVER_THRESHOLD,
     isValidFundingIntervalHours,
-    formatMillions,
-    getEffectiveSupply,
+    formatMillions: formatBillionsOrMillions,
     classifyCandidate,
     getSortMetric,
     updateKpiCards,
+    renderCockpitCards,
+    syncCockpitCardPrice,
     renderTableRows,
     syncRowDom,
     applySortOrder,

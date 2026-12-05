@@ -487,7 +487,7 @@ def enrich_active_position(
         "position_id": f"POS-{index + 1:02d}-{sym}",
         "symbol": sym,
         "side": side,
-        "risk_monitored": side == "LONG",
+        "risk_monitored": side in ("LONG", "SHORT"),
         "entry_price": entry_price,
         "mark_price": mark_price,
         "amount": amount,
@@ -503,6 +503,17 @@ def enrich_active_position(
         "holding_seconds": holding_seconds,
         "holding_str": holding_str,
         "highest_price": float(raw["highest_price"]) if raw.get("highest_price") is not None else mark_price,
+        "lowest_price": float(raw["lowest_price"]) if raw.get("lowest_price") is not None else mark_price,
+        "entry_atr_1h": float(raw["entry_atr_1h"]) if raw.get("entry_atr_1h") is not None else None,
+        "entry_atr_1h_pct": float(raw["entry_atr_1h_pct"]) if raw.get("entry_atr_1h_pct") is not None else None,
+        "trailing_activation_pct": (
+            float(raw["trailing_activation_pct"]) if raw.get("trailing_activation_pct") is not None else None
+        ),
+        "trailing_lock_pct": (
+            float(raw["trailing_lock_pct"]) if raw.get("trailing_lock_pct") is not None else None
+        ),
+        "trailing_mode": str(raw.get("trailing_mode") or "ATR"),
+        "risk_interval": str(raw.get("risk_interval") or "1h"),
         "trailing_stop_triggered": bool(raw.get("trailing_stop_triggered", False)),
         "trailing_stop_price": raw.get("trailing_stop_price"),
         "stop_loss_notified": bool(raw.get("stop_loss_notified", False)),
@@ -559,6 +570,13 @@ def merge_active_positions(
                 "trailing_stop_triggered",
                 "stop_loss_notified",
                 "highest_price",
+                "lowest_price",
+                "entry_atr_1h",
+                "entry_atr_1h_pct",
+                "trailing_activation_pct",
+                "trailing_lock_pct",
+                "trailing_mode",
+                "risk_interval",
                 "notes",
                 "entry_time",
             ):
