@@ -22,6 +22,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+import account_dashboard_api as ada  # noqa: E402
 import alert_notifier as an  # noqa: E402
 import alert_risk_checks as arc  # noqa: E402
 import binance_client as bc  # noqa: E402
@@ -399,6 +400,39 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
 
 
 class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
+    def test_drawings_summary_payload_parses_latest_15m_and_1h_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cache_path = Path(td) / "tradingview_drawings_ig0LuDL8.json"
+            empty_res = ada._build_drawings_summary_payload(cache_path, "ig0LuDL8", now_ts=1_795_500_000)
+            self.assertEqual(empty_res["drawings"], {})
+            self.assertIsNone(empty_res["updated_at"])
+
+            now_t = 1_795_500_000
+            cache_path.write_text(
+                json.dumps(
+                    {
+                        "layout_id": "ig0LuDL8",
+                        "updated_at": "2026-12-06 00:10:00",
+                        "drawings_by_symbol": {
+                            "BTCUSDT": [
+                                {"id": "L15_OLD", "interval": "15", "t1": now_t - 7200, "p1": 50000, "t2": now_t - 3600, "p2": 49000, "server_update_time": now_t - 600},
+                                {"id": "L15_NEW", "interval": "15", "t1": now_t - 7200, "p1": 45000, "t2": now_t - 1800, "p2": 44000, "server_update_time": now_t - 100},
+                                {"id": "L60_1", "interval": "60", "t1": now_t - 14400, "p1": 43000, "t2": now_t - 3600, "p2": 43500, "server_update_time": now_t - 200},
+                            ],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res = ada._build_drawings_summary_payload(cache_path, "ig0LuDL8", now_ts=now_t)
+            btc = res["drawings"]["BTCUSDT"]
+            self.assertEqual(btc["count_15m"], 2)
+            self.assertEqual(btc["count_1h"], 1)
+            self.assertEqual(btc["line_15m"]["id"], "L15_NEW")
+            self.assertEqual(btc["line_15m"]["slope"], "DESC")
+            self.assertEqual(btc["line_1h"]["id"], "L60_1")
+            self.assertEqual(btc["line_1h"]["slope"], "ASC")
+
     def test_v4_html_shells_and_js_runtime_in_node(self) -> None:
         index_html = (ROOT_DIR / "web" / "index.html").read_text(encoding="utf-8")
         account_html = (ROOT_DIR / "web" / "account.html").read_text(encoding="utf-8")
@@ -406,9 +440,9 @@ class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
 
         self.assertIn("主流趋势双向风控系统", index_html)
         self.assertIn("watchlist-cockpit-grid", index_html)
-        self.assertIn("watchlist-summary-bar", index_html)
         self.assertIn("watchlist-positions-summary", index_html)
-        self.assertIn('<details id="watchlist-table-details"', index_html)
+        self.assertNotIn("candidates-table", index_html, "Redundant 50-coin table must be removed from 3-coin cockpit")
+        self.assertNotIn("watchlist-summary-bar", index_html, "Redundant 5-button filter strip must be removed")
         self.assertIn("ATR 移动保本", account_html)
         self.assertIn("1h 破线止损", account_html)
         self.assertIn("history-attribution-strip", account_html)
@@ -550,16 +584,25 @@ const positions = [
   },
 ];
 const posMap = new Map([['ETHUSDT', positions]]);
-R.renderCockpitCards(cockpitEl, sample, posMap);
+const nowMs = 1795500000000;
+const btcDrawings = {
+  line_15m: { id: 'D15', interval: '15', slope: 'DESC', t1: 1795490000, p1: 102000, t2: 1795500000, p2: 101000 },
+  line_1h: { id: 'D60', interval: '60', slope: 'ASC', t1: 1795460000, p1: 98000, t2: 1795500000, p2: 99000 },
+  count_15m: 1,
+  count_1h: 1,
+};
+const drawMap = new Map([['BTCUSDT', btcDrawings]]);
+R.renderCockpitCards(cockpitEl, sample, posMap, drawMap, nowMs);
 assert.ok(cockpitEl.innerHTML.includes('BTC'));
-assert.ok(cockpitEl.innerHTML.includes('+1.80% → +0.36%'));
+assert.ok(cockpitEl.innerHTML.includes('+1.8%→+0.4%'));
 assert.ok(cockpitEl.innerHTML.includes('TV 1h'));
+assert.ok(cockpitEl.innerHTML.includes('15m 下降线'), 'Expected 15m TV drawing chip on BTC card');
+assert.ok(cockpitEl.innerHTML.includes('1h 上升线'), 'Expected 1h TV drawing chip on BTC card');
+assert.ok(cockpitEl.innerHTML.includes('15m 未画线'), 'Expected unsynced placeholder on ETH/ZEC cards');
 assert.ok(cockpitEl.innerHTML.includes('1h风控图'), 'Expected embedded position strip with 1h风控图 in ETH cockpit card');
 assert.ok(cockpitEl.innerHTML.includes('1h巡检'), 'Expected 1h defense badge in cockpit position strip');
-assert.strictEqual(R.matchesCandidateFilter(sample[1], { currentZone: 'trend_short', searchQuery: '' }), true);
-assert.strictEqual(R.matchesCandidateFilter(sample[2], { currentZone: 'all', onlyFreshResonance: true, searchQuery: '' }), false);
 
-// Verify cockpit summary badge & live price flash
+// Verify cockpit summary badge & live price flash + live trendline distance update
 const summaryEl = makeEl();
 R.renderWatchlistPositionSummary(summaryEl, positions);
 assert.ok(summaryEl.innerHTML.includes('1 持仓') && summaryEl.innerHTML.includes('ETH'));
@@ -567,31 +610,43 @@ R.renderWatchlistPositionSummary(summaryEl, []);
 assert.ok(summaryEl.innerHTML.includes('当前空仓'));
 
 const flashPriceEl = makeEl();
+const dist15El = makeEl();
 const fakeCard = {
-  querySelector: (sel) => (sel === '.cockpit-price' ? flashPriceEl : null),
+  querySelector: (sel) => {
+    if (sel === '.cockpit-price') return flashPriceEl;
+    if (sel === '.cockpit-tl-dist[data-tl-interval="15m"]') return dist15El;
+    return null;
+  },
 };
 const fakeContainer = { querySelector: () => fakeCard };
-R.syncCockpitCardPrice(fakeContainer, sample[0], { animatePrice: true, prevPrice: 99000, prefersReducedMotion: false });
+R.syncCockpitCardPrice(fakeContainer, sample[0], {
+  animatePrice: true, prevPrice: 99000, prefersReducedMotion: false, drawings: btcDrawings, nowMs,
+});
 assert.strictEqual(flashPriceEl.classList.contains('price-flash-up'), true, 'Expected price-flash-up on cockpit card price increase');
+assert.strictEqual(dist15El.textContent, '+1.0%', 'Expected live 15m trendline distance update');
 
-// 2. Test kline-modal.js flat trendline overlay, ATR target price, v4.0 HUD, and single-fetch initialInterval
+// 2. Test kline-modal.js flat trendline overlay (position & candidate), ATR target price, v4.0 HUD, and single-fetch initialInterval
 const KM = sandbox.SecondLegKlineModal;
-const tl1h = KM.extractTrendlineOverlay({ type: 'position', position: positions[0] });
+const tl1h = KM.extractTrendlineOverlay({ type: 'position', position: positions[0] }, '1h');
 assert.ok(tl1h && tl1h.is1h === true && tl1h.intervalLabel === '1h防守线' && tl1h.p1 === 3260 && tl1h.p2 === 3220, 'Expected flat 1h trendline to parse');
+const candTl15 = KM.extractTrendlineOverlay({ type: 'candidate', candidate: sample[0], drawings: btcDrawings }, '15m');
+assert.ok(candTl15 && candTl15.is1h === false && candTl15.intervalLabel === '15m入场线', 'Expected candidate 15m entry line to parse');
+const candTl1h = KM.extractTrendlineOverlay({ type: 'candidate', candidate: sample[0], drawings: btcDrawings }, '1h');
+assert.ok(candTl1h && candTl1h.is1h === true && candTl1h.intervalLabel === '1h防守线', 'Expected candidate 1h defense line to parse');
 const tl15m = KM.extractTrendlineOverlay({
   type: 'position',
   position: { trendline: { id: 'L15', interval: '15', t1: 1795400000, p1: 100, t2: 1795403600, p2: 102 } },
-});
+}, '15m');
 assert.ok(tl15m && tl15m.is1h === false && tl15m.intervalLabel === '15m兜底线', 'Expected flat 15m trendline to parse');
 assert.strictEqual(Number(KM.computePositionActivationPrice(positions[0]).toFixed(2)), 3123.2, 'Expected SHORT ATR activation price');
 
 fetchedUrls.length = 0;
-KM.open('BTCUSDT', 'BINANCE:BTCUSDT.P', null, { type: 'candidate', candidate: sample[0] }, { interval: '1h' });
+KM.open('BTCUSDT', 'BINANCE:BTCUSDT.P', null, { type: 'candidate', candidate: sample[0], drawings: btcDrawings }, { interval: '1h' });
 assert.strictEqual(KM.getCurrentInterval(), '1h');
 assert.strictEqual(fetchedUrls.length, 1, 'Expected single fetch when opening modal with initialInterval=1h');
 assert.ok(fetchedUrls[0].includes('interval=1h'), 'Expected direct 1h klines fetch');
 const candHud = getEl('modal-hud-context').innerHTML;
-assert.ok(candHud.includes('流畅多头') && candHud.includes('1h ATR 0.60%') && candHud.includes('ADX 28.4'), 'Expected v4.0 candidate HUD');
+assert.ok(candHud.includes('流畅多头') && candHud.includes('1h ATR 0.60%') && candHud.includes('ADX 28.4') && candHud.includes('TV 15m线 / 1h线'), 'Expected v4.0 candidate HUD with TV drawings badge');
 assert.ok(!candHud.includes('市值') && !candHud.includes('换手'), 'Must not show v3.5 micro-cap HUD fields');
 
 KM.open('ETHUSDT', 'BINANCE:ETHUSDT.P', null, { type: 'position', position: positions[0] }, { interval: '1h' });

@@ -38,6 +38,10 @@ from config import (  # noqa: E402
 )
 import db_store  # noqa: E402
 import http_client  # noqa: E402
+from tv_trendline_engine import (  # noqa: E402
+    is_valid_15m_trendline,
+    is_valid_1h_trendline,
+)
 
 _TEXT_CONTENT_TYPES = {"application/javascript", "application/json"}
 _BINANCE_FAPI_BASE = BINANCE_FUTURES_BASE_URL
@@ -148,6 +152,60 @@ def _accepts_gzip(headers: Any) -> bool:
         if q_val > 0.0:
             return True
     return False
+
+
+def _build_drawings_summary_payload(cache_path: Path, layout_id: str, now_ts: Optional[float] = None) -> dict[str, Any]:
+    """Read local TV drawings cache and summarize each symbol's latest valid 15m/1h trendlines."""
+    if not cache_path.is_file():
+        return {"layout_id": layout_id, "updated_at": None, "drawings": {}}
+    raw = json.loads(cache_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Invalid TV drawings cache payload in {cache_path}")
+    by_symbol = raw.get("drawings_by_symbol")
+    if not isinstance(by_symbol, dict):
+        by_symbol = {}
+    ts = now_ts if now_ts is not None else time.time()
+
+    def _pick_latest(lines: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        if not lines:
+            return None
+        best = max(lines, key=lambda ln: (int(ln.get("server_update_time") or 0), int(ln.get("t2") or 0)))
+        p1 = float(best["p1"])
+        p2 = float(best["p2"])
+        slope = "DESC" if p2 < p1 else ("ASC" if p2 > p1 else "FLAT")
+        return {
+            "id": best["id"],
+            "interval": str(best.get("interval") or ""),
+            "t1": int(best["t1"]),
+            "p1": p1,
+            "t2": int(best["t2"]),
+            "p2": p2,
+            "slope": slope,
+            "dt1_str": str(best.get("dt1_str") or ""),
+            "dt2_str": str(best.get("dt2_str") or ""),
+            "server_update_time": best.get("server_update_time"),
+        }
+
+    summarized: dict[str, dict[str, Any]] = {}
+    for sym, lines in by_symbol.items():
+        if not isinstance(sym, str) or not isinstance(lines, list):
+            continue
+        valid_15m = [ln for ln in lines if isinstance(ln, dict) and is_valid_15m_trendline(ln, current_time=ts)]
+        valid_1h = [ln for ln in lines if isinstance(ln, dict) and is_valid_1h_trendline(ln, current_time=ts)]
+        if not valid_15m and not valid_1h:
+            continue
+        summarized[sym.strip().upper()] = {
+            "line_15m": _pick_latest(valid_15m),
+            "line_1h": _pick_latest(valid_1h),
+            "count_15m": len(valid_15m),
+            "count_1h": len(valid_1h),
+        }
+
+    return {
+        "layout_id": str(raw.get("layout_id") or layout_id),
+        "updated_at": raw.get("updated_at"),
+        "drawings": summarized,
+    }
 
 
 def _is_valid_symbol(symbol: str) -> bool:
@@ -818,6 +876,33 @@ def create_handler(
                         + b"}"
                     ),
                     "candidate_snapshot",
+                    send_body=send_body,
+                )
+                return
+
+            if path == "/api/drawings":
+                layout_id = get_env_setting("TRADINGVIEW_LAYOUT_ID", DEFAULT_TV_LAYOUT_ID)
+                cache_path = database.parent / f"tradingview_drawings_{layout_id}.json"
+                try:
+                    payload = _build_drawings_summary_payload(cache_path, layout_id)
+                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                    self.log_error("Failed reading TV drawings cache %s: %s", cache_path, exc)
+                    self._send_json_error(500, "Failed reading drawings cache", send_body=send_body)
+                    return
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                gz_body = _maybe_gzip(body)
+                etag, gz_etag = _etag_pair(body, gz_body)
+                if _matches_etag(self.headers.get("If-None-Match"), etag):
+                    self._send_not_modified(etag, cache_control="no-cache")
+                    return
+                self._send_bytes(
+                    200,
+                    body,
+                    "application/json; charset=utf-8",
+                    cache_control="no-cache",
+                    etag=etag,
+                    gzip_body=gz_body,
+                    gzip_etag=gz_etag,
                     send_body=send_body,
                 )
                 return

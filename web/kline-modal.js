@@ -332,7 +332,9 @@
     if (!ctx || typeof ctx !== 'object') return '';
     if (ctx.type === 'candidate' && ctx.candidate) {
       const c = ctx.candidate;
-      return `cand:${c.symbol || ''}:${c.regime || ''}:${c.atr_1h_pct || ''}:${c.atr_activation_pct || ''}:${c.adx_1h || ''}:${c.funding_rate_4h_pct || ''}`;
+      const d = ctx.drawings && typeof ctx.drawings === 'object' ? ctx.drawings : null;
+      const dKey = d ? `${d.line_15m ? d.line_15m.id : ''}:${d.line_1h ? d.line_1h.id : ''}` : '';
+      return `cand:${c.symbol || ''}:${c.regime || ''}:${c.atr_1h_pct || ''}:${c.atr_activation_pct || ''}:${c.adx_1h || ''}:${c.funding_rate_4h_pct || ''}:${dKey}`;
     }
     if (ctx.type === 'position' && ctx.position) {
       const p = ctx.position;
@@ -409,6 +411,14 @@
       if (isFiniteNum(c.funding_rate_4h_pct)) {
         const frCls = Number(c.funding_rate_4h_pct) < 0 ? 'text-[#f8717e]' : 'text-[#9fb0c5]';
         badges.push(`<span class="modal-hud-badge font-mono tabular-nums ${frCls}">4h资费 ${escapeHtml(formatSignedPct(c.funding_rate_4h_pct, 4))}</span>`);
+      }
+      if (ctx.drawings && typeof ctx.drawings === 'object') {
+        const parts = [];
+        if (ctx.drawings.line_15m) parts.push('15m线');
+        if (ctx.drawings.line_1h) parts.push('1h线');
+        if (parts.length > 0) {
+          badges.push(`<span class="modal-hud-badge font-mono text-[#f5c451]">TV ${escapeHtml(parts.join(' / '))}</span>`);
+        }
       }
     } else if (ctx.type === 'position' && ctx.position) {
       const p = ctx.position;
@@ -516,9 +526,21 @@
     return tooltipRefs;
   }
 
-  function extractTrendlineOverlay(ctxData) {
-    if (!ctxData || ctxData.type !== 'position' || !ctxData.position) return null;
-    const tl = ctxData.position.trendline;
+  function extractTrendlineOverlay(ctxData, activeInterval) {
+    if (!ctxData || typeof ctxData !== 'object') return null;
+    let tl = null;
+    let isCandidateEntry = false;
+    if (ctxData.type === 'position' && ctxData.position) {
+      tl = ctxData.position.trendline;
+    } else if (ctxData.type === 'candidate' && ctxData.drawings && typeof ctxData.drawings === 'object') {
+      const d = ctxData.drawings;
+      if (activeInterval === '1h') {
+        tl = d.line_1h || d.line_15m || null;
+      } else {
+        tl = d.line_15m || d.line_1h || null;
+      }
+      isCandidateEntry = true;
+    }
     if (!tl || typeof tl !== 'object') return null;
 
     let a = null;
@@ -548,7 +570,7 @@
     const t2 = normT(b.t);
     const rawInterval = String(tl.interval || '').trim().toUpperCase();
     const is1h = rawInterval === '60' || rawInterval === '60M' || rawInterval === '1H';
-    const intervalLabel = is1h ? '1h防守线' : '15m兜底线';
+    const intervalLabel = is1h ? '1h防守线' : (isCandidateEntry ? '15m入场线' : '15m兜底线');
     return t1 <= t2
       ? { t1, p1: a.p, t2, p2: b.p, is1h, intervalLabel }
       : { t1: t2, p1: b.p, t2: t1, p2: a.p, is1h, intervalLabel };
@@ -745,52 +767,53 @@
           drawRefLine(refSrc.exit_price, '平仓', '#f5c451');
         }
       }
-      if (modalCurrentInterval === '15m' || modalCurrentInterval === '1h') {
-        const tl = extractTrendlineOverlay(modalContext);
-        if (tl) {
-          const lnP1 = Math.log(tl.p1);
-          const lnP2 = Math.log(tl.p2);
-          const dt = tl.t2 - tl.t1;
-          const strokeCol = tl.is1h ? '#f0b429' : '#60a5fa';
-          ctx.save();
-          ctx.setLineDash([5, 3]);
-          ctx.strokeStyle = strokeCol;
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          let started = false;
-          let lastVisX = null;
-          let lastVisY = null;
-          let lastVisProj = null;
-          for (let i = 0; i < n; i++) {
-            const ct = visibleCandles[i].time;
-            const proj = Math.exp(lnP1 + ((ct - tl.t1) / dt) * (lnP2 - lnP1));
-            if (proj < minP * 0.85 || proj > maxP * 1.15) continue;
-            const x = i * slot + slot / 2;
-            const y = getY(proj);
-            if (!started) {
-              ctx.moveTo(x, y);
-              started = true;
-            } else {
-              ctx.lineTo(x, y);
-            }
-            lastVisX = x;
-            lastVisY = y;
-            lastVisProj = proj;
+    }
+
+    if (modalContext && (modalCurrentInterval === '15m' || modalCurrentInterval === '1h')) {
+      const tl = extractTrendlineOverlay(modalContext, modalCurrentInterval);
+      if (tl) {
+        const lnP1 = Math.log(tl.p1);
+        const lnP2 = Math.log(tl.p2);
+        const dt = tl.t2 - tl.t1;
+        const strokeCol = tl.is1h ? '#f0b429' : '#60a5fa';
+        ctx.save();
+        ctx.setLineDash([5, 3]);
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        let started = false;
+        let lastVisX = null;
+        let lastVisY = null;
+        let lastVisProj = null;
+        for (let i = 0; i < n; i++) {
+          const ct = visibleCandles[i].time;
+          const proj = Math.exp(lnP1 + ((ct - tl.t1) / dt) * (lnP2 - lnP1));
+          if (proj < minP * 0.85 || proj > maxP * 1.15) continue;
+          const x = i * slot + slot / 2;
+          const y = getY(proj);
+          if (!started) {
+            ctx.moveTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
           }
-          if (started) {
-            ctx.stroke();
-            if (lastVisX !== null && lastVisY !== null && lastVisProj !== null) {
-              ctx.setLineDash([]);
-              ctx.fillStyle = strokeCol;
-              ctx.font = 'bold 10px "JetBrains Mono", "SF Mono", monospace';
-              ctx.textAlign = 'right';
-              const clampedY = Math.max(12, Math.min(priceH - 6, lastVisY - 5));
-              ctx.fillText(`${tl.intervalLabel} ${formatCryptoPrice(lastVisProj)}`, Math.min(chartW - 6, lastVisX), clampedY);
-              ctx.textAlign = 'left';
-            }
-          }
-          ctx.restore();
+          lastVisX = x;
+          lastVisY = y;
+          lastVisProj = proj;
         }
+        if (started) {
+          ctx.stroke();
+          if (lastVisX !== null && lastVisY !== null && lastVisProj !== null) {
+            ctx.setLineDash([]);
+            ctx.fillStyle = strokeCol;
+            ctx.font = 'bold 10px "JetBrains Mono", "SF Mono", monospace';
+            ctx.textAlign = 'right';
+            const clampedY = Math.max(12, Math.min(priceH - 6, lastVisY - 5));
+            ctx.fillText(`${tl.intervalLabel} ${formatCryptoPrice(lastVisProj)}`, Math.min(chartW - 6, lastVisX), clampedY);
+            ctx.textAlign = 'left';
+          }
+        }
+        ctx.restore();
       }
     }
 
