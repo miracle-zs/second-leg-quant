@@ -892,17 +892,13 @@ def create_handler(
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 gz_body = _maybe_gzip(body)
                 etag, gz_etag = _etag_pair(body, gz_body)
-                if _matches_etag(self.headers.get("If-None-Match"), etag):
-                    self._send_not_modified(etag, cache_control="no-cache")
-                    return
-                self._send_bytes(
-                    200,
+                self._send_cached_response(
                     body,
+                    gz_body,
                     "application/json; charset=utf-8",
+                    etag,
+                    gz_etag,
                     cache_control="no-cache",
-                    etag=etag,
-                    gzip_body=gz_body,
-                    gzip_etag=gz_etag,
                     send_body=send_body,
                 )
                 return
