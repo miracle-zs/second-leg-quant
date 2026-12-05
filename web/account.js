@@ -174,8 +174,8 @@
     setButtonBusy(getCachedEl('btn-manual-refresh'), busy, getCachedEl('refresh-spinner'));
   }
 
-  function openAccountKlineModal(kind, idx, triggerEl) {
-    const opened = openModalWithContext(KlineModal, currentAccountData, kind, idx, triggerEl);
+  function openAccountKlineModal(kind, idx, triggerEl, requestedInterval) {
+    const opened = openModalWithContext(KlineModal, currentAccountData, kind, idx, triggerEl, requestedInterval);
     if (opened) {
       modalCollectionKind = opened.kind;
       modalCollectionIdx = opened.idx;
@@ -232,10 +232,33 @@
         tbody.addEventListener('click', (e) => {
           const btn = e && e.target && typeof e.target.closest === 'function' ? e.target.closest('button[data-kline-kind]') : null;
           const idx = btn ? Number.parseInt(btn.getAttribute('data-idx'), 10) : NaN;
-          if (Number.isInteger(idx)) openAccountKlineModal(kind, idx, btn);
+          const interval = btn ? (btn.getAttribute('data-interval') || undefined) : undefined;
+          if (Number.isInteger(idx)) openAccountKlineModal(kind, idx, btn, interval);
         });
       }
     });
+
+    const attrStrip = getCachedEl('history-attribution-strip');
+    if (attrStrip && !attrStrip.dataset.bound) {
+      attrStrip.dataset.bound = 'true';
+      attrStrip.addEventListener('click', (e) => {
+        const chip = e && e.target && typeof e.target.closest === 'function' ? e.target.closest('button.attr-filter-chip') : null;
+        if (!chip) return;
+        const filterType = chip.getAttribute('data-filter-type');
+        const filterVal = chip.getAttribute('data-filter-value') || '';
+        if (filterType === 'side' && sideSelect) {
+          sideSelect.value = sideSelect.value === filterVal ? '' : filterVal;
+        } else if (filterType === 'symbol' && searchInput) {
+          debouncedHistorySearch.cancel();
+          const cur = searchInput.value.trim().toUpperCase();
+          searchInput.value = cur === filterVal.toUpperCase() ? '' : filterVal;
+        } else {
+          return;
+        }
+        historyCurrentPage = 1;
+        renderHistoryTable();
+      });
+    }
 
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !accountKeydownBound) {
       accountKeydownBound = true;

@@ -309,19 +309,39 @@
     return formatBeijingTime(tsMs, { format: interval === '1d' ? 'md' : 'mdhm' });
   }
 
+  const REGIME_HUD_LABELS = Object.freeze({
+    TREND_LONG: { text: '流畅多头', cls: 'text-[#38d99f]' },
+    TREND_SHORT: { text: '流畅空头', cls: 'text-[#f8717e]' },
+    PULLBACK_LONG: { text: '多头回踩', cls: 'text-[#f5c451]' },
+    PULLBACK_SHORT: { text: '空头反抽', cls: 'text-[#f5c451]' },
+    RANGE: { text: '震荡观望', cls: 'text-[#9fb0c5]' },
+  });
+
+  function computePositionActivationPrice(p) {
+    if (!p || typeof p !== 'object') return null;
+    if (!isFiniteNum(p.entry_price) || Number(p.entry_price) <= 0) return null;
+    if (!isFiniteNum(p.trailing_activation_pct) || Number(p.trailing_activation_pct) <= 0) return null;
+    const entry = Number(p.entry_price);
+    const actPct = Number(p.trailing_activation_pct);
+    const dirSign = String(p.side || '').toUpperCase() === 'SHORT' ? -1 : 1;
+    const price = entry * (1 + (dirSign * actPct) / 100);
+    return Number.isFinite(price) && price > 0 ? price : null;
+  }
+
   function buildContextKey(ctx) {
     if (!ctx || typeof ctx !== 'object') return '';
     if (ctx.type === 'candidate' && ctx.candidate) {
       const c = ctx.candidate;
-      return `cand:${c.symbol || ''}:${c.turnover_ratio || ''}:${c.funding_rate_4h_pct || ''}:${c.is_resonance ? 1 : 0}`;
+      return `cand:${c.symbol || ''}:${c.regime || ''}:${c.atr_1h_pct || ''}:${c.atr_activation_pct || ''}:${c.adx_1h || ''}:${c.funding_rate_4h_pct || ''}`;
     }
     if (ctx.type === 'position' && ctx.position) {
       const p = ctx.position;
-      return `pos:${p.symbol || ''}:${p.entry_price || ''}:${p.trailing_stop_price || ''}:${p.trailing_stop_triggered ? 1 : 0}:${p.trendline_label || ''}`;
+      const tl = p.trendline && typeof p.trendline === 'object' ? p.trendline : null;
+      return `pos:${p.symbol || ''}:${p.side || ''}:${p.entry_price || ''}:${p.trailing_stop_price || ''}:${p.trailing_stop_triggered ? 1 : 0}:${p.trailing_activation_pct || ''}:${p.trailing_lock_pct || ''}:${tl ? (tl.id || '') + ':' + (tl.interval || '') : ''}:${p.trendline_label || ''}`;
     }
     if (ctx.type === 'trade' && ctx.trade) {
       const t = ctx.trade;
-      return `trade:${t.symbol || ''}:${t.entry_price || ''}:${t.exit_price || ''}:${t.net_pnl || ''}`;
+      return `trade:${t.symbol || ''}:${t.side || ''}:${t.entry_price || ''}:${t.exit_price || ''}:${t.net_pnl || ''}`;
     }
     return '';
   }
@@ -367,22 +387,28 @@
     const badges = [];
     if (ctx.type === 'candidate' && ctx.candidate) {
       const c = ctx.candidate;
-      if (c.is_resonance && c.is_neg_funding) {
-        badges.push('<span class="modal-hud-badge text-[#f8717e]">贴水双核共振</span>');
-      } else if (c.is_resonance) {
-        badges.push('<span class="modal-hud-badge text-[#f5c451]">顺势高换手共振</span>');
-      } else if (c.is_ema_bull) {
-        badges.push('<span class="modal-hud-badge text-[#38d99f]">1h EMA 顺势</span>');
+      const regSpec = REGIME_HUD_LABELS[c.regime] || null;
+      if (regSpec) {
+        badges.push(`<span class="modal-hud-badge font-sans font-semibold ${regSpec.cls}">${escapeHtml(regSpec.text)}</span>`);
       }
-      if (isFiniteNum(c.turnover_ratio)) {
-        badges.push(`<span class="modal-hud-badge font-mono tabular-nums text-[#8ab8ff]">换手 ${Number(c.turnover_ratio).toFixed(2)}x</span>`);
+      if (isFiniteNum(c.atr_1h_pct)) {
+        const atrText = `1h ATR ${Number(c.atr_1h_pct).toFixed(2)}%`;
+        const beText = isFiniteNum(c.atr_activation_pct) && isFiniteNum(c.atr_lock_pct)
+          ? ` (+${Number(c.atr_activation_pct).toFixed(2)}%→+${Number(c.atr_lock_pct).toFixed(2)}%)`
+          : '';
+        badges.push(`<span class="modal-hud-badge font-mono tabular-nums text-[#8ab8ff]">${escapeHtml(atrText + beText)}</span>`);
+      }
+      if (isFiniteNum(c.adx_1h) || isFiniteNum(c.er_1h)) {
+        const adxStr = isFiniteNum(c.adx_1h) ? `ADX ${Number(c.adx_1h).toFixed(1)}` : '';
+        const erStr = isFiniteNum(c.er_1h) ? `ER ${Number(c.er_1h).toFixed(2)}` : '';
+        const smoothText = [adxStr, erStr].filter(Boolean).join(' · ');
+        if (smoothText) {
+          badges.push(`<span class="modal-hud-badge font-mono tabular-nums text-[#9fb0c5]">${escapeHtml(smoothText)}</span>`);
+        }
       }
       if (isFiniteNum(c.funding_rate_4h_pct)) {
         const frCls = Number(c.funding_rate_4h_pct) < 0 ? 'text-[#f8717e]' : 'text-[#9fb0c5]';
         badges.push(`<span class="modal-hud-badge font-mono tabular-nums ${frCls}">4h资费 ${escapeHtml(formatSignedPct(c.funding_rate_4h_pct, 4))}</span>`);
-      }
-      if (isFiniteNum(c.market_cap_usd)) {
-        badges.push(`<span class="modal-hud-badge font-mono tabular-nums">市值 $${(Number(c.market_cap_usd) / 1e6).toFixed(1)}M</span>`);
       }
     } else if (ctx.type === 'position' && ctx.position) {
       const p = ctx.position;
@@ -395,7 +421,18 @@
         badges.push(`<span class="modal-hud-badge font-mono tabular-nums text-[#8ab8ff]">开仓 $${escapeHtml(formatCryptoPrice(p.entry_price))}</span>`);
       }
       if (p.trailing_stop_triggered && isFiniteNum(p.trailing_stop_price) && Number(p.trailing_stop_price) > 0) {
-        badges.push(`<span class="modal-hud-badge font-mono tabular-nums text-[#38d99f]">保本线 $${escapeHtml(formatCryptoPrice(p.trailing_stop_price))}</span>`);
+        badges.push(`<span class="modal-hud-badge font-mono tabular-nums text-[#38d99f]">已锁利 $${escapeHtml(formatCryptoPrice(p.trailing_stop_price))}</span>`);
+      } else {
+        const actTarget = computePositionActivationPrice(p);
+        if (actTarget !== null) {
+          const lockSuffix = isFiniteNum(p.trailing_lock_pct) && Number(p.trailing_lock_pct) > 0
+            ? `→+${Number(p.trailing_lock_pct).toFixed(2)}%`
+            : '';
+          badges.push(`<span class="modal-hud-badge font-mono tabular-nums text-[#38d99f]">保本触发 $${escapeHtml(formatCryptoPrice(actTarget))} (+${Number(p.trailing_activation_pct).toFixed(2)}%${escapeHtml(lockSuffix)})</span>`);
+        }
+      }
+      if (isFiniteNum(p.entry_atr_1h_pct) && Number(p.entry_atr_1h_pct) > 0) {
+        badges.push(`<span class="modal-hud-badge font-mono tabular-nums text-[#9fb0c5]">1h ATR ${Number(p.entry_atr_1h_pct).toFixed(2)}%</span>`);
       }
       if (isFiniteNum(p.roe_pct)) {
         const rCls = Number(p.roe_pct) >= 0 ? 'text-[#38d99f]' : 'text-[#f8717e]';
@@ -482,20 +519,26 @@
   function extractTrendlineOverlay(ctxData) {
     if (!ctxData || ctxData.type !== 'position' || !ctxData.position) return null;
     const tl = ctxData.position.trendline;
-    if (!tl || typeof tl !== 'object' || !Array.isArray(tl.points) || tl.points.length < 2) return null;
-    const pA = tl.points[0];
-    const pB = tl.points[1];
-    const readPt = (pt) => {
-      if (Array.isArray(pt) && pt.length >= 2) {
-        return { t: Number(pt[0]), p: Number(pt[1]) };
-      }
-      if (pt && typeof pt === 'object') {
-        return { t: Number(pt.time ?? pt.timestamp ?? pt.t), p: Number(pt.price ?? pt.p) };
-      }
-      return null;
-    };
-    const a = readPt(pA);
-    const b = readPt(pB);
+    if (!tl || typeof tl !== 'object') return null;
+
+    let a = null;
+    let b = null;
+    if (Array.isArray(tl.points) && tl.points.length >= 2) {
+      const readPt = (pt) => {
+        if (Array.isArray(pt) && pt.length >= 2) {
+          return { t: Number(pt[0]), p: Number(pt[1]) };
+        }
+        if (pt && typeof pt === 'object') {
+          return { t: Number(pt.time ?? pt.timestamp ?? pt.t), p: Number(pt.price ?? pt.p) };
+        }
+        return null;
+      };
+      a = readPt(tl.points[0]);
+      b = readPt(tl.points[1]);
+    } else if (tl.t1 !== undefined && tl.p1 !== undefined && tl.t2 !== undefined && tl.p2 !== undefined) {
+      a = { t: Number(tl.t1), p: Number(tl.p1) };
+      b = { t: Number(tl.t2), p: Number(tl.p2) };
+    }
     if (!a || !b || !Number.isFinite(a.t) || !Number.isFinite(a.p) || !Number.isFinite(b.t) || !Number.isFinite(b.p)) {
       return null;
     }
@@ -503,7 +546,12 @@
     const normT = (t) => (t < 1e11 ? t * 1000 : t);
     const t1 = normT(a.t);
     const t2 = normT(b.t);
-    return t1 <= t2 ? { t1, p1: a.p, t2, p2: b.p } : { t1: t2, p1: b.p, t2: t1, p2: a.p };
+    const rawInterval = String(tl.interval || '').trim().toUpperCase();
+    const is1h = rawInterval === '60' || rawInterval === '60M' || rawInterval === '1H';
+    const intervalLabel = is1h ? '1h防守线' : '15m兜底线';
+    return t1 <= t2
+      ? { t1, p1: a.p, t2, p2: b.p, is1h, intervalLabel }
+      : { t1: t2, p1: b.p, t2: t1, p2: a.p, is1h, intervalLabel };
   }
 
   function renderModalBaseChart(ctx, visibleCandles, w, h) {
@@ -683,25 +731,36 @@
       };
       if (refSrc) {
         drawRefLine(refSrc.entry_price, '开仓', '#8ab8ff');
-        if (modalContext.type === 'position' && refSrc.trailing_stop_triggered) {
-          drawRefLine(refSrc.trailing_stop_price, '保本', '#38d99f');
+        if (modalContext.type === 'position') {
+          if (refSrc.trailing_stop_triggered) {
+            drawRefLine(refSrc.trailing_stop_price, '已锁利', '#38d99f');
+          } else {
+            const actTarget = computePositionActivationPrice(refSrc);
+            if (actTarget !== null) {
+              drawRefLine(actTarget, '保本触发', '#22c58b');
+            }
+          }
         }
         if (modalContext.type === 'trade') {
           drawRefLine(refSrc.exit_price, '平仓', '#f5c451');
         }
       }
-      if (modalCurrentInterval === '15m') {
+      if (modalCurrentInterval === '15m' || modalCurrentInterval === '1h') {
         const tl = extractTrendlineOverlay(modalContext);
         if (tl) {
           const lnP1 = Math.log(tl.p1);
           const lnP2 = Math.log(tl.p2);
           const dt = tl.t2 - tl.t1;
+          const strokeCol = tl.is1h ? '#f0b429' : '#60a5fa';
           ctx.save();
           ctx.setLineDash([5, 3]);
-          ctx.strokeStyle = '#f0b429';
-          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = 1.5;
           ctx.beginPath();
           let started = false;
+          let lastVisX = null;
+          let lastVisY = null;
+          let lastVisProj = null;
           for (let i = 0; i < n; i++) {
             const ct = visibleCandles[i].time;
             const proj = Math.exp(lnP1 + ((ct - tl.t1) / dt) * (lnP2 - lnP1));
@@ -714,8 +773,22 @@
             } else {
               ctx.lineTo(x, y);
             }
+            lastVisX = x;
+            lastVisY = y;
+            lastVisProj = proj;
           }
-          if (started) ctx.stroke();
+          if (started) {
+            ctx.stroke();
+            if (lastVisX !== null && lastVisY !== null && lastVisProj !== null) {
+              ctx.setLineDash([]);
+              ctx.fillStyle = strokeCol;
+              ctx.font = 'bold 10px "JetBrains Mono", "SF Mono", monospace';
+              ctx.textAlign = 'right';
+              const clampedY = Math.max(12, Math.min(priceH - 6, lastVisY - 5));
+              ctx.fillText(`${tl.intervalLabel} ${formatCryptoPrice(lastVisProj)}`, Math.min(chartW - 6, lastVisX), clampedY);
+              ctx.textAlign = 'left';
+            }
+          }
           ctx.restore();
         }
       }
@@ -1047,7 +1120,7 @@
     }
   }
 
-  function openTvModal(sym, tvSym, triggerEl, context) {
+  function openTvModal(sym, tvSym, triggerEl, context, options) {
     ensureModalInitialized();
     if (!chartModal) return;
     if (!chartModal.open) {
@@ -1058,6 +1131,11 @@
     if (modalFetchController) {
       modalFetchController.abort();
       modalFetchController = null;
+    }
+    const requestedInterval = (options && options.interval) || (context && context.initialInterval);
+    if (requestedInterval && Object.hasOwn(TV_INTERVAL_MAP, requestedInterval)) {
+      modalCurrentInterval = requestedInterval;
+      updateModalIntervalUi();
     }
     chartModal.removeAttribute('data-closing');
     modalCurrentSymbol = sym;
@@ -1473,8 +1551,11 @@
     open: openTvModal,
     close: closeTvModal,
     setNavMeta,
+    extractTrendlineOverlay,
+    computePositionActivationPrice,
     isOpen: () => Boolean(chartModal && chartModal.open),
     getVisibleBars: () => modalVisibleBars,
     getCurrentSymbol: () => modalCurrentSymbol,
+    getCurrentInterval: () => modalCurrentInterval,
   });
 })(window);

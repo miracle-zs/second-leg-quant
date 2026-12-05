@@ -108,7 +108,7 @@
     return [];
   }
 
-  function openAccountKlineModal(KlineModal, accountData, kind, idx, triggerEl) {
+  function openAccountKlineModal(KlineModal, accountData, kind, idx, triggerEl, requestedInterval) {
     if (!KlineModal || typeof KlineModal.open !== 'function') return null;
     const list = getAccountModalCollection(kind, accountData);
     if (!list.length || idx < 0 || idx >= list.length) return null;
@@ -120,7 +120,8 @@
     }
     const tvSym = Common.getTvSymbol(sym);
     const context = kind === 'position' ? { type: 'position', position: item } : { type: 'trade', trade: item };
-    KlineModal.open(sym, tvSym, triggerEl, context);
+    const targetInterval = requestedInterval || (kind === 'position' ? '1h' : '15m');
+    KlineModal.open(sym, tvSym, triggerEl, context, { interval: targetInterval });
     return { kind, idx };
   }
 
@@ -429,10 +430,11 @@
       const lowNum = isFiniteNumber(p.lowest_price) && Number(p.lowest_price) > 0 ? Number(p.lowest_price) : null;
       const actPct = isFiniteNumber(p.trailing_activation_pct) && Number(p.trailing_activation_pct) > 0
         ? Number(p.trailing_activation_pct)
-        : 3.0;
+        : null;
       const lockPct = isFiniteNumber(p.trailing_lock_pct) && Number(p.trailing_lock_pct) > 0
         ? Number(p.trailing_lock_pct)
-        : 0.6;
+        : null;
+      const hasAtrParams = actPct !== null && lockPct !== null;
       const atrPctDisp = isFiniteNumber(p.entry_atr_1h_pct) && Number(p.entry_atr_1h_pct) > 0
         ? Number(p.entry_atr_1h_pct).toFixed(2) + '%'
         : null;
@@ -480,6 +482,11 @@
               ? '<div class="text-[10px] font-mono tabular-nums text-[#9fb0c5] mt-0.5">保本线 ' + escapeHtml(stopPriceStr) + '<span class="text-[#7f91a8]">' + escapeHtml(bufferStr) + '</span></div>'
               : '') +
             '<div class="pos-lock-track" aria-hidden="true"><span class="pos-lock-fill pos-lock-fill-locked" style="width: 100%"></span></div>';
+        } else if (!hasAtrParams) {
+          trailingHtml =
+            '<div class="inline-flex items-center gap-1.5 text-[#f5c451]" title="等待后台写入建仓 1h ATR(14) 波动基准，不虚构默认阈值">' +
+              '<span class="w-1.5 h-1.5 rounded-full bg-[#f0b429]" aria-hidden="true"></span><span>ATR 待同步</span>' +
+            '</div>';
         } else {
           const hasPeak = peakGainPct !== null;
           const progressPct = hasPeak ? Math.max(0, Math.min(100, (peakGainPct / actPct) * 100)) : 0;
@@ -531,7 +538,7 @@
                 '<span>' + safeSym + '</span>' + EXT_ARROW_SVG +
               '</a>' +
               sideBadge +
-              '<button type="button" class="row-kline-chip" data-kline-kind="position" data-idx="' + idx + '" title="预览 ' + safeSym + ' 15m/1h K线">15m图</button>' +
+              '<button type="button" class="row-kline-chip" data-kline-kind="position" data-interval="1h" data-idx="' + idx + '" title="预览 ' + safeSym + ' 1h 风控 K线">1h图</button>' +
             '</div>' +
           '</td>' +
           '<td class="px-3.5 py-2.5 text-right text-[#f1f5f9] whitespace-nowrap"><div>' + escapeHtml(levStr) + ' · ' + escapeHtml(notionalStr) + '</div><div class="text-[10px] text-[#7f91a8]">' + escapeHtml(amtStr) + '</div></td>' +
@@ -734,22 +741,30 @@
             bySym.set(symKey, prev);
           }
         }
-        const renderChip = (label, stats) => {
+        const sideSelectEl = typeof getEl === 'function' ? getEl('history-side-filter') : global.document.getElementById('history-side-filter');
+        const searchInputEl = typeof getEl === 'function' ? getEl('history-search-input') : global.document.getElementById('history-search-input');
+        const activeSideVal = sideSelectEl ? String(sideSelectEl.value || '').trim().toUpperCase() : '';
+        const activeQueryVal = searchInputEl ? String(searchInputEl.value || '').trim().toUpperCase() : '';
+
+        const renderChip = (label, stats, filterType, filterValue) => {
           const wr = stats.n > 0 ? ((stats.w / stats.n) * 100).toFixed(0) + '%' : '--';
           const cls = stats.pnl > 0 ? 'text-[#38d99f]' : (stats.pnl < 0 ? 'text-[#f8717e]' : 'text-[#9fb0c5]');
-          return '<span class="px-2 py-0.5 rounded-[3px] bg-[#151c27] border border-[#222b38] inline-flex items-center gap-1.5">' +
+          const isPressed = filterType === 'side'
+            ? activeSideVal === filterValue
+            : activeQueryVal === filterValue;
+          return '<button type="button" class="attr-filter-chip" data-filter-type="' + escapeHtml(filterType) + '" data-filter-value="' + escapeHtml(filterValue) + '" aria-pressed="' + (isPressed ? 'true' : 'false') + '" title="点击按 ' + escapeHtml(label) + ' 筛选流水">' +
             '<span class="font-sans text-[#9fb0c5]">' + escapeHtml(label) + '</span>' +
             '<span class="' + cls + ' font-semibold">' + escapeHtml(formatMoney(stats.pnl, { signed: true })) + '</span>' +
             '<span class="text-[#7f91a8]">' + stats.n + '笔 · ' + wr + '</span>' +
-          '</span>';
+          '</button>';
         };
         const chips = [];
-        if (bySide.LONG.n > 0) chips.push(renderChip('LONG', bySide.LONG));
-        if (bySide.SHORT.n > 0) chips.push(renderChip('SHORT', bySide.SHORT));
+        if (bySide.LONG.n > 0) chips.push(renderChip('LONG', bySide.LONG, 'side', 'LONG'));
+        if (bySide.SHORT.n > 0) chips.push(renderChip('SHORT', bySide.SHORT, 'side', 'SHORT'));
         Array.from(bySym.entries())
           .sort((a, b) => b[1].n - a[1].n)
           .slice(0, 5)
-          .forEach(([symKey, stats]) => chips.push(renderChip(symKey, stats)));
+          .forEach(([symKey, stats]) => chips.push(renderChip(symKey, stats, 'symbol', symKey)));
         attrStrip.hidden = chips.length === 0;
         if (chips.length > 0 && (Object.prototype.hasOwnProperty.call(attrStrip, 'innerHTML') || 'innerHTML' in attrStrip)) {
           setIfChanged(attrStrip, 'innerHTML', '<span class="font-sans text-[#7f91a8]">绩效归因</span>' + chips.join(''));

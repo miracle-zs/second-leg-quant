@@ -16,7 +16,7 @@ web
 
 ## Positioning
 
-放弃 `< $30M` 微盘山寨与 CMC API 强依赖，转为可配置核心白名单（默认 `BTCUSDT,ETHUSDT,ZECUSDT`），串联「4h/1h EMA(20/50) + ADX/ER 流畅度定势」与「TradingView 云端布局（`ig0LuDL8`）15m 对数趋势线多空双向入场 + 1h 收盘破线止损（1h 线优先 / 15m 线兜底）+ 入场 1h ATR(14) 自动计算移动保本」。
+放弃 `< $30M` 微盘山寨与 CMC API 强依赖，转为可配置核心白名单（默认 `BTCUSDT,ETHUSDT,ZECUSDT`），串联「4h/1h EMA(5/10) + ADX/ER 流畅度定势」与「TradingView 云端布局（`ig0LuDL8`）15m 对数趋势线多空双向入场 + 1h 收盘破线止损（1h 线优先 / 15m 线兜底）+ 入场 1h ATR(14) 自动计算移动保本」。
 
 ## Operating Context
 

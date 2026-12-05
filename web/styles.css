@@ -23,9 +23,9 @@
   --ink-emerald: #38d99f;
   --sig-cobalt: #3b82f6;
   --ink-cobalt: #8ab8ff;
-  --sky-turnover: #60a5fa;
-  --bg-resonance-neg: color-mix(in srgb, var(--sig-crimson) 4.5%, var(--bg-plate));
-  --bg-resonance-gold: color-mix(in srgb, var(--sig-amber) 4%, var(--bg-plate));
+  --bg-regime-long: color-mix(in srgb, var(--sig-emerald) 4%, var(--bg-plate));
+  --bg-regime-short: color-mix(in srgb, var(--sig-crimson) 4.5%, var(--bg-plate));
+  --bg-regime-pullback: color-mix(in srgb, var(--sig-amber) 4%, var(--bg-plate));
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", "Menlo", "Monaco", "Consolas", ui-monospace, monospace;
   accent-color: var(--sig-cobalt);
@@ -178,79 +178,68 @@ a[data-tv-layout-link][data-tv-pending="error"] {
   background-color: var(--bg-plate);
 }
 
-/* Zone Schedule Strip Interactive Cells */
-.kpi-card {
-  position: relative;
-  background-color: var(--bg-plate);
-  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+/* Watchlist Cockpit Cards & Native Disclosure Table */
+.cockpit-card {
+  transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.kpi-card[data-zone] {
+.cockpit-card:hover {
+  border-color: var(--border-strong);
+}
+
+.watchlist-disclosure > summary.watchlist-disclosure-summary {
+  list-style: none;
   cursor: pointer;
+  transition: background-color 140ms ease;
 }
 
-.kpi-card[data-zone]:hover {
+.watchlist-disclosure > summary.watchlist-disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+
+.watchlist-disclosure > summary.watchlist-disclosure-summary:hover {
   background-color: var(--bg-plate-elevated);
 }
 
-.kpi-card[data-zone]::before {
+.watchlist-disclosure > summary.watchlist-disclosure-summary > span:first-child::before {
   content: "";
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline: 0;
-  height: 2px;
-  background-color: transparent;
-  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  display: inline-block;
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-inline-end: 1.5px solid var(--ink-secondary);
+  border-block-end: 1.5px solid var(--ink-secondary);
+  transform: rotate(-45deg);
+  margin-inline-end: 2px;
+  flex-shrink: 0;
 }
 
-.kpi-card.active {
-  background-color: var(--bg-plate-active);
+.watchlist-disclosure[open] > summary.watchlist-disclosure-summary > span:first-child::before {
+  transform: rotate(45deg);
 }
 
-.kpi-card.active.card-resonance::before {
-  background-color: var(--sig-amber);
+@media (prefers-reduced-motion: no-preference) {
+  .watchlist-disclosure > summary.watchlist-disclosure-summary > span:first-child::before {
+    transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
 }
 
-.kpi-card.active.card-neg-fr::before {
-  background-color: var(--sig-crimson);
+.watchlist-disclosure::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
 }
 
-.kpi-card.active.card-high-tr::before {
-  background-color: #60a5fa;
+.watchlist-disclosure:not([open])::details-content {
+  block-size: 0;
 }
 
-.kpi-card.active.card-ema-bull::before {
-  background-color: var(--sig-emerald);
-}
-
-.kpi-card.active.card-all::before {
-  background-color: var(--sig-cobalt);
-}
-
-.kpi-zone-title {
-  color: var(--ink-primary);
-  font-weight: 500;
-  transition: color 150ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.kpi-card.active .kpi-zone-title {
-  color: var(--sig-amber);
-  font-weight: 600;
-}
-
-.zone-progress-track {
-  width: 100%;
-  height: 2px;
-  background-color: #1a2230;
-  overflow: hidden;
-}
-
-.zone-progress-fill {
-  display: block;
-  height: 100%;
-  width: 0%;
-  background-color: var(--sig-amber);
-  transition: width 240ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+@media (prefers-reduced-motion: no-preference) {
+  .watchlist-disclosure::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 220ms;
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    transition-behavior: allow-discrete;
+  }
 }
 
 /* Account Tier-2 Responsive Split Row */
@@ -458,30 +447,44 @@ th[aria-sort="descending"] .sort-icon .arrow-up {
   background-color: var(--bg-row-hover);
 }
 
-#candidates-table tbody tr.resonance-neg-row {
+#candidates-table tbody tr.regime-long-row {
+  background-color: rgba(34, 197, 139, 0.04);
+}
+
+#candidates-table tbody tr.regime-long-row:not(:hover):not([data-selected="true"]) td.sticky-rank-col,
+#candidates-table tbody tr.regime-long-row:not(:hover):not([data-selected="true"]) th.sticky-col {
+  background-color: var(--bg-regime-long);
+}
+
+#candidates-table tbody tr.regime-short-row {
   background-color: rgba(242, 85, 101, 0.045);
 }
 
-#candidates-table tbody tr.resonance-neg-row:not(:hover):not([data-selected="true"]) td.sticky-rank-col,
-#candidates-table tbody tr.resonance-neg-row:not(:hover):not([data-selected="true"]) th.sticky-col {
-  background-color: var(--bg-resonance-neg);
+#candidates-table tbody tr.regime-short-row:not(:hover):not([data-selected="true"]) td.sticky-rank-col,
+#candidates-table tbody tr.regime-short-row:not(:hover):not([data-selected="true"]) th.sticky-col {
+  background-color: var(--bg-regime-short);
 }
 
-#candidates-table tbody tr.resonance-gold-row {
+#candidates-table tbody tr.regime-pullback-row {
   background-color: rgba(240, 180, 41, 0.04);
 }
 
-#candidates-table tbody tr.resonance-gold-row:not(:hover):not([data-selected="true"]) td.sticky-rank-col,
-#candidates-table tbody tr.resonance-gold-row:not(:hover):not([data-selected="true"]) th.sticky-col {
-  background-color: var(--bg-resonance-gold);
+#candidates-table tbody tr.regime-pullback-row:not(:hover):not([data-selected="true"]) td.sticky-rank-col,
+#candidates-table tbody tr.regime-pullback-row:not(:hover):not([data-selected="true"]) th.sticky-col {
+  background-color: var(--bg-regime-pullback);
 }
 
-#candidates-table tbody tr.resonance-neg-row > td:first-child {
+#candidates-table tbody tr.regime-long-row > td:first-child {
+  box-shadow: inset 1px 0 0 var(--sig-emerald);
+  color: var(--ink-emerald);
+}
+
+#candidates-table tbody tr.regime-short-row > td:first-child {
   box-shadow: inset 1px 0 0 var(--sig-crimson);
   color: var(--ink-crimson);
 }
 
-#candidates-table tbody tr.resonance-gold-row > td:first-child {
+#candidates-table tbody tr.regime-pullback-row > td:first-child {
   box-shadow: inset 1px 0 0 var(--sig-amber);
   color: var(--ink-amber);
 }
@@ -598,11 +601,15 @@ th[aria-sort="descending"] .sort-icon .arrow-up {
   box-shadow: inset 0 1px 0 rgba(59, 130, 246, 0.45), inset 0 -1px 0 rgba(59, 130, 246, 0.45), inset -1px 0 0 var(--border-hairline), 4px 0 10px -6px rgba(0, 0, 0, 0.55);
 }
 
-#candidates-table tbody tr.resonance-neg-row[data-selected="true"] > td:first-child {
+#candidates-table tbody tr.regime-long-row[data-selected="true"] > td:first-child {
+  box-shadow: inset 1px 0 0 var(--sig-emerald), inset 0 1px 0 rgba(59, 130, 246, 0.45), inset 0 -1px 0 rgba(59, 130, 246, 0.45);
+}
+
+#candidates-table tbody tr.regime-short-row[data-selected="true"] > td:first-child {
   box-shadow: inset 1px 0 0 var(--sig-crimson), inset 0 1px 0 rgba(59, 130, 246, 0.45), inset 0 -1px 0 rgba(59, 130, 246, 0.45);
 }
 
-#candidates-table tbody tr.resonance-gold-row[data-selected="true"] > td:first-child {
+#candidates-table tbody tr.regime-pullback-row[data-selected="true"] > td:first-child {
   box-shadow: inset 1px 0 0 var(--sig-amber), inset 0 1px 0 rgba(59, 130, 246, 0.45), inset 0 -1px 0 rgba(59, 130, 246, 0.45);
 }
 
@@ -735,6 +742,30 @@ th[aria-sort="descending"] .sort-icon .arrow-up {
 
 .filter-chip-btn[aria-pressed="true"] {
   color: var(--ink-primary);
+  background-color: var(--bg-plate-active);
+  border-color: var(--sig-cobalt);
+}
+
+.attr-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 1.4;
+  background-color: var(--bg-plate-elevated);
+  border: 1px solid var(--border-hairline);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.attr-filter-chip:hover {
+  background-color: #1d2736;
+  border-color: #3b4d66;
+}
+
+.attr-filter-chip[aria-pressed="true"] {
   background-color: var(--bg-plate-active);
   border-color: var(--sig-cobalt);
 }

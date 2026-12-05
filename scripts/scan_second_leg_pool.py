@@ -4,7 +4,7 @@
 ==============================================================================
 专注高流动性核心标的（默认 BTCUSDT / ETHUSDT / ZECUSDT，通过 WATCHLIST_SYMBOLS 配置），
 完全基于币安 USDⓈ-M 合约公开接口（零 CMC 外部付费依赖），计算：
-1. 15m / 1h / 4h / 1d 四周期 EMA(20/50) 趋势结构与方向。
+1. 15m / 1h / 4h / 1d 四周期 EMA(5/10) 趋势结构与方向。
 2. 1h Wilder ATR(14) 波动率及动态移动保本参数预览 (activation_pct / lock_pct)。
 3. 1h ADX(14)、Kaufman 效率比 ER(20) 与影线毛刺率 (wick_ratio)，区分流畅单边趋势与震荡市。
 4. 持仓量 (Open Interest) 与 4h 标准化资金费率。
@@ -67,11 +67,11 @@ class WatchlistCandidateRecord(TypedDict):
     trend_1h: str
     trend_4h: str
     trend_1d: str
-    ema20_1h: Optional[float]
-    ema50_1h: Optional[float]
+    ema5_1h: Optional[float]
+    ema10_1h: Optional[float]
     ema_spread_pct: Optional[float]
-    ema20_4h: Optional[float]
-    ema50_4h: Optional[float]
+    ema5_4h: Optional[float]
+    ema10_4h: Optional[float]
     ema_spread_4h_pct: Optional[float]
     atr_1h: Optional[float]
     atr_1h_pct: Optional[float]
@@ -223,11 +223,11 @@ def calc_wick_ratio(bars: Sequence[Mapping[str, Any]], lookback: int = 12) -> Op
 def evaluate_timeframe_trend(
     bars: Sequence[Mapping[str, Any]],
     *,
-    fast: int = 20,
-    slow: int = 50,
-    neutral_band_pct: float = 0.08,
+    fast: int = 5,
+    slow: int = 10,
+    neutral_band_pct: float = 0.03,
 ) -> tuple[str, Optional[float], Optional[float], Optional[float]]:
-    """根据 EMA(fast/slow) 与最新收盘价判断单周期趋势方向 (BULL / BEAR / NEUTRAL)。"""
+    """根据 EMA(fast/slow)（默认 EMA5/EMA10）与最新收盘价判断单周期趋势方向 (BULL / BEAR / NEUTRAL)。"""
     if len(bars) < slow:
         return "NEUTRAL", None, None, None
     closes = [float(b["close"]) for b in bars]
@@ -503,10 +503,10 @@ def scan_pool(
         bars_4h = bundle["4h"]
         bars_1d = bundle["1d"]
 
-        trend_15m, _, _, _ = evaluate_timeframe_trend(bars_15m, fast=20, slow=50)
-        trend_1h, ema20_1h, ema50_1h, ema_spread_1h = evaluate_timeframe_trend(bars_1h, fast=20, slow=50)
-        trend_4h, ema20_4h, ema50_4h, ema_spread_4h = evaluate_timeframe_trend(bars_4h, fast=20, slow=50)
-        trend_1d, _, _, _ = evaluate_timeframe_trend(bars_1d, fast=20, slow=50)
+        trend_15m, _, _, _ = evaluate_timeframe_trend(bars_15m, fast=5, slow=10)
+        trend_1h, ema5_1h, ema10_1h, ema_spread_1h = evaluate_timeframe_trend(bars_1h, fast=5, slow=10)
+        trend_4h, ema5_4h, ema10_4h, ema_spread_4h = evaluate_timeframe_trend(bars_4h, fast=5, slow=10)
+        trend_1d, _, _, _ = evaluate_timeframe_trend(bars_1d, fast=5, slow=10)
 
         atr_1h = calc_wilder_atr(bars_1h, period=atr_period)
         atr_1h_pct = round((atr_1h / last_price) * 100.0, 4) if (atr_1h is not None and last_price > 0) else None
@@ -588,11 +588,11 @@ def scan_pool(
             "trend_1h": trend_1h,
             "trend_4h": trend_4h,
             "trend_1d": trend_1d,
-            "ema20_1h": ema20_1h,
-            "ema50_1h": ema50_1h,
+            "ema5_1h": ema5_1h,
+            "ema10_1h": ema10_1h,
             "ema_spread_pct": ema_spread_1h,
-            "ema20_4h": ema20_4h,
-            "ema50_4h": ema50_4h,
+            "ema5_4h": ema5_4h,
+            "ema10_4h": ema10_4h,
             "ema_spread_4h_pct": ema_spread_4h,
             "atr_1h": round(atr_1h, 8) if atr_1h is not None else None,
             "atr_1h_pct": atr_1h_pct,

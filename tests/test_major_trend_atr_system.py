@@ -99,7 +99,7 @@ class TestIndicatorsAndWatchlistScanner(unittest.TestCase):
         adx = ssp.calc_adx(up_bars, period=14)
         er = ssp.calc_efficiency_ratio(uptrend_closes, period=20)
         wick = ssp.calc_wick_ratio(up_bars, lookback=12)
-        trend_dir, ema20, ema50, spread = ssp.evaluate_timeframe_trend(up_bars)
+        trend_dir, ema5, ema10, spread = ssp.evaluate_timeframe_trend(up_bars)
 
         self.assertIsNotNone(atr)
         assert atr is not None
@@ -110,7 +110,7 @@ class TestIndicatorsAndWatchlistScanner(unittest.TestCase):
         self.assertEqual(er, 1.0)
         self.assertIsNotNone(wick)
         self.assertEqual(trend_dir, "BULL")
-        self.assertGreater(ema20, ema50)
+        self.assertGreater(ema5, ema10)
         self.assertGreater(spread, 0.0)
         self.assertEqual(ssp.classify_market_regime("BULL", "BULL", adx, er), ("TREND_LONG", "LONG"))
 
@@ -406,9 +406,17 @@ class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
 
         self.assertIn("主流趋势双向风控系统", index_html)
         self.assertIn("watchlist-cockpit-grid", index_html)
+        self.assertIn("watchlist-summary-bar", index_html)
+        self.assertIn("watchlist-positions-summary", index_html)
+        self.assertIn('<details id="watchlist-table-details"', index_html)
         self.assertIn("ATR 移动保本", account_html)
         self.assertIn("1h 破线止损", account_html)
         self.assertIn("history-attribution-strip", account_html)
+        self.assertLess(
+            account_html.index('id="active-positions-panel"'),
+            account_html.index('id="chart-equity-curve"'),
+            "Active positions panel must appear above historical analytics charts",
+        )
         self.assertIn("3.0×ATR", playbook_html)
 
         node_script = r"""
@@ -425,7 +433,10 @@ const makeEl = () => ({
   title: '',
   className: '',
   hidden: false,
+  open: false,
+  href: '',
   style: {},
+  attrs: {},
   classList: {
     _set: new Set(),
     add(...xs) { xs.forEach(x => this._set.add(x)); },
@@ -435,8 +446,13 @@ const makeEl = () => ({
   },
   querySelector() { return null; },
   querySelectorAll() { return []; },
-  setAttribute() {},
-  getAttribute() { return ''; },
+  setAttribute(k, v) { this.attrs[k] = String(v); },
+  getAttribute(k) { return this.attrs[k] || ''; },
+  removeAttribute(k) { delete this.attrs[k]; },
+  addEventListener() {},
+  showModal() { this.open = true; },
+  close() { this.open = false; },
+  getContext() { return null; },
 });
 
 const elMap = new Map();
@@ -445,9 +461,26 @@ const getEl = (id) => {
   return elMap.get(id);
 };
 
+const fetchedUrls = [];
 const sandbox = {
   window: {},
-  document: { getElementById: getEl, createDocumentFragment: () => ({ appendChild() {} }) },
+  document: {
+    getElementById: getEl,
+    querySelectorAll: () => [],
+    createDocumentFragment: () => ({ appendChild() {} }),
+  },
+  fetch: (url) => {
+    fetchedUrls.push(String(url));
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      text: () => Promise.resolve('[]'),
+    });
+  },
+  AbortController,
+  DOMException,
+  Promise,
   console,
   setTimeout,
   clearTimeout,
@@ -469,7 +502,7 @@ sandbox.window = sandbox;
 sandbox.global = sandbox;
 vm.createContext(sandbox);
 
-for (const f of ['common.js', 'candidates-render.js', 'account-tables.js']) {
+for (const f of ['common.js', 'kline-modal.js', 'candidates-render.js', 'account-tables.js']) {
   vm.runInContext(fs.readFileSync(path.join(webDir, f), 'utf8'), sandbox, { filename: f });
 }
 sandbox.SecondLegCommon.setTvLayoutId('ig0LuDL8');
@@ -505,15 +538,6 @@ assert.strictEqual(sample[1].is_trend_short, true);
 assert.strictEqual(sample[2].is_range, true);
 
 const cockpitEl = makeEl();
-R.renderCockpitCards(cockpitEl, sample);
-assert.ok(cockpitEl.innerHTML.includes('BTC'));
-assert.ok(cockpitEl.innerHTML.includes('+1.80% → +0.36%'));
-assert.ok(cockpitEl.innerHTML.includes('TV 1h'));
-assert.strictEqual(R.matchesCandidateFilter(sample[1], { currentZone: 'trend_short', searchQuery: '' }), true);
-assert.strictEqual(R.matchesCandidateFilter(sample[2], { currentZone: 'all', onlyFreshResonance: true, searchQuery: '' }), false);
-
-// 2. Test account-tables.js bidirectional SHORT monitoring & dynamic ATR progress bar + attribution
-const T = sandbox.SecondLegAccountTables;
 const positions = [
   {
     symbol: 'ETHUSDT', side: 'SHORT', risk_monitored: true,
@@ -521,14 +545,79 @@ const positions = [
     unrealized_pnl: 120, pnl_pct: 1.88, roe_pct: 9.4, liquidation_price: 3800,
     entry_atr_1h_pct: 0.8, trailing_activation_pct: 2.4, trailing_lock_pct: 0.48,
     trailing_stop_triggered: false, stop_loss_notified: false,
-    trendline_id: 'L60', trendline_label: 'TL#L60', trendline: { id: 'L60', interval: '60' },
+    trendline_id: 'L60', trendline_label: 'TL#L60',
+    trendline: { id: 'L60', interval: '60', t1: 1795400000, p1: 3260, t2: 1795490000, p2: 3220 },
   },
 ];
-T.renderActivePositions(positions, getEl);
+const posMap = new Map([['ETHUSDT', positions]]);
+R.renderCockpitCards(cockpitEl, sample, posMap);
+assert.ok(cockpitEl.innerHTML.includes('BTC'));
+assert.ok(cockpitEl.innerHTML.includes('+1.80% → +0.36%'));
+assert.ok(cockpitEl.innerHTML.includes('TV 1h'));
+assert.ok(cockpitEl.innerHTML.includes('1h风控图'), 'Expected embedded position strip with 1h风控图 in ETH cockpit card');
+assert.ok(cockpitEl.innerHTML.includes('1h巡检'), 'Expected 1h defense badge in cockpit position strip');
+assert.strictEqual(R.matchesCandidateFilter(sample[1], { currentZone: 'trend_short', searchQuery: '' }), true);
+assert.strictEqual(R.matchesCandidateFilter(sample[2], { currentZone: 'all', onlyFreshResonance: true, searchQuery: '' }), false);
+
+// Verify cockpit summary badge & live price flash
+const summaryEl = makeEl();
+R.renderWatchlistPositionSummary(summaryEl, positions);
+assert.ok(summaryEl.innerHTML.includes('1 持仓') && summaryEl.innerHTML.includes('ETH'));
+R.renderWatchlistPositionSummary(summaryEl, []);
+assert.ok(summaryEl.innerHTML.includes('当前空仓'));
+
+const flashPriceEl = makeEl();
+const fakeCard = {
+  querySelector: (sel) => (sel === '.cockpit-price' ? flashPriceEl : null),
+};
+const fakeContainer = { querySelector: () => fakeCard };
+R.syncCockpitCardPrice(fakeContainer, sample[0], { animatePrice: true, prevPrice: 99000, prefersReducedMotion: false });
+assert.strictEqual(flashPriceEl.classList.contains('price-flash-up'), true, 'Expected price-flash-up on cockpit card price increase');
+
+// 2. Test kline-modal.js flat trendline overlay, ATR target price, v4.0 HUD, and single-fetch initialInterval
+const KM = sandbox.SecondLegKlineModal;
+const tl1h = KM.extractTrendlineOverlay({ type: 'position', position: positions[0] });
+assert.ok(tl1h && tl1h.is1h === true && tl1h.intervalLabel === '1h防守线' && tl1h.p1 === 3260 && tl1h.p2 === 3220, 'Expected flat 1h trendline to parse');
+const tl15m = KM.extractTrendlineOverlay({
+  type: 'position',
+  position: { trendline: { id: 'L15', interval: '15', t1: 1795400000, p1: 100, t2: 1795403600, p2: 102 } },
+});
+assert.ok(tl15m && tl15m.is1h === false && tl15m.intervalLabel === '15m兜底线', 'Expected flat 15m trendline to parse');
+assert.strictEqual(Number(KM.computePositionActivationPrice(positions[0]).toFixed(2)), 3123.2, 'Expected SHORT ATR activation price');
+
+fetchedUrls.length = 0;
+KM.open('BTCUSDT', 'BINANCE:BTCUSDT.P', null, { type: 'candidate', candidate: sample[0] }, { interval: '1h' });
+assert.strictEqual(KM.getCurrentInterval(), '1h');
+assert.strictEqual(fetchedUrls.length, 1, 'Expected single fetch when opening modal with initialInterval=1h');
+assert.ok(fetchedUrls[0].includes('interval=1h'), 'Expected direct 1h klines fetch');
+const candHud = getEl('modal-hud-context').innerHTML;
+assert.ok(candHud.includes('流畅多头') && candHud.includes('1h ATR 0.60%') && candHud.includes('ADX 28.4'), 'Expected v4.0 candidate HUD');
+assert.ok(!candHud.includes('市值') && !candHud.includes('换手'), 'Must not show v3.5 micro-cap HUD fields');
+
+KM.open('ETHUSDT', 'BINANCE:ETHUSDT.P', null, { type: 'position', position: positions[0] }, { interval: '1h' });
+const posHud = getEl('modal-hud-context').innerHTML;
+assert.ok(posHud.includes('SHORT') && posHud.includes('保本触发') && posHud.includes('1h ATR 0.80%'), 'Expected v4.0 position HUD with ATR trigger');
+
+// 3. Test account-tables.js bidirectional SHORT monitoring, missing-ATR transparency, 1h chart chip & clickable attribution
+const T = sandbox.SecondLegAccountTables;
+const positionsWithMissingAtr = [
+  positions[0],
+  {
+    symbol: 'ZECUSDT', side: 'LONG', risk_monitored: true,
+    entry_price: 42.0, mark_price: 42.5, highest_price: 42.6, amount: 10, notional: 425, leverage: 3,
+    unrealized_pnl: 5, pnl_pct: 1.19, roe_pct: 3.57, liquidation_price: 30,
+    trailing_activation_pct: null, trailing_lock_pct: null,
+    trailing_stop_triggered: false, stop_loss_notified: false,
+  },
+];
+T.renderActivePositions(positionsWithMissingAtr, getEl);
 assert.strictEqual(getEl('short-position-warning').classList.contains('hidden'), true);
 const posHtml = getEl('active-positions-tbody').innerHTML;
 assert.ok(posHtml.includes('+2.0% / +2.4%'), 'Expected dynamic SHORT ATR progress bar (+2.0% / +2.4%), got: ' + posHtml);
 assert.ok(posHtml.includes('1h 巡检中'), 'Expected 1h monitoring badge');
+assert.ok(posHtml.includes('data-interval="1h"') && posHtml.includes('>1h图<'), 'Expected 1h图 chip on active positions');
+assert.ok(posHtml.includes('ATR 待同步'), 'Expected explicit ATR 待同步 badge when ATR params missing');
+assert.ok(!posHtml.includes('+3.0%'), 'Must NOT fabricate 3.0% fallback when ATR params are null');
 
 const accountData = {
   trade_history: [
@@ -538,6 +627,7 @@ const accountData = {
 };
 T.renderHistoryTable(accountData, { column: 'closed_ts', asc: false }, 1, { getEl });
 const attrHtml = getEl('history-attribution-strip').innerHTML;
+assert.ok(attrHtml.includes('class="attr-filter-chip"') && attrHtml.includes('data-filter-type="side"') && attrHtml.includes('data-filter-type="symbol"'), 'Expected clickable attribution filter chips');
 assert.ok(attrHtml.includes('LONG') && attrHtml.includes('SHORT'));
 assert.ok(attrHtml.includes('BTC') && attrHtml.includes('ETH'));
 console.log('NODE_VM_OK');

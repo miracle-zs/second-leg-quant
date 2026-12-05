@@ -26,6 +26,7 @@
     getSortMetric,
     updateKpiCards: renderKpiCards,
     renderCockpitCards,
+    renderWatchlistPositionSummary,
     syncCockpitCardPrice,
     renderTableRows,
     syncRowDom,
@@ -54,12 +55,15 @@
   const CHECK_SVG = '<svg class="w-3 h-3" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 6.2L5 8.7L9.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
   let candidatesState = [];
+  let activePositionsList = null;
+  const activePositionsBySym = new Map();
   const rowRefsBySym = new Map();
   const prevPriceBySym = new Map();
   const copyResetTimers = new WeakMap();
 
   let currentVersion = null;
   let lastEtag = null;
+  let accountPositionsController = null;
   let currentZone = 'all';
   let searchQuery = '';
   let onlyFreshResonance = false;
@@ -162,8 +166,10 @@
   const freshFilterBtn = document.getElementById('btn-filter-fresh');
   const healthyFrFilterBtn = document.getElementById('btn-filter-healthy-fr');
   const resetBtn = document.getElementById('btn-reset-filter');
-  const kpiCards = document.querySelectorAll('.kpi-card');
+  const kpiCards = document.querySelectorAll('.zone-pill-btn, .kpi-card');
   const cockpitGrid = document.getElementById('watchlist-cockpit-grid');
+  const positionsSummaryEl = document.getElementById('watchlist-positions-summary');
+  const tableDetailsEl = document.getElementById('watchlist-table-details');
   const tableScrollEl = document.getElementById('candidates-table-scroll');
   const tableFooterEl = document.getElementById('candidates-table-footer');
   const candidatesTable = document.getElementById('candidates-table');
@@ -264,7 +270,7 @@
       applySortOrder();
     }
 
-    renderCockpitCards(cockpitGrid, visibleList);
+    renderCockpitCards(cockpitGrid, visibleList, activePositionsBySym);
 
     const visibleCount = visibleList.length;
     setIfChanged(countBadge, 'textContent', `${visibleCount} / ${candidatesState.length} 标的`);
@@ -354,6 +360,45 @@
     }
   }, VERSION_CHECK_INTERVAL_MS);
 
+  async function syncActivePositionsForCockpit() {
+    if (accountPositionsController) accountPositionsController.abort();
+    const controller = new AbortController();
+    accountPositionsController = controller;
+    try {
+      const { data } = await fetchJsonWithTimeout(
+        'api/account',
+        { cache: 'no-store', signal: controller.signal },
+        8000
+      );
+      if (controller.signal.aborted) return;
+      const list = data && Array.isArray(data.active_positions) ? data.active_positions : [];
+      activePositionsList = list;
+      activePositionsBySym.clear();
+      list.forEach((pos) => {
+        if (!pos || typeof pos.symbol !== 'string') return;
+        const sym = pos.symbol.trim();
+        if (!sym) return;
+        const bucket = activePositionsBySym.get(sym) || [];
+        bucket.push(pos);
+        activePositionsBySym.set(sym, bucket);
+      });
+      renderWatchlistPositionSummary(positionsSummaryEl, activePositionsList);
+      if (candidatesState.length > 0) {
+        renderCockpitCards(cockpitGrid, getVisibleCandidates(), activePositionsBySym);
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      console.warn('Cockpit active positions sync skipped:', err);
+      if (activePositionsList === null) {
+        renderWatchlistPositionSummary(positionsSummaryEl, null);
+      }
+    } finally {
+      if (accountPositionsController === controller) {
+        accountPositionsController = null;
+      }
+    }
+  }
+
   async function syncBinancePool({ manual = false } = {}) {
     pollScheduler.clear();
     if (!candidatesState.length) {
@@ -404,7 +449,11 @@
             sortMetricChanged = true;
           }
         }
-        syncCockpitCardPrice(cockpitGrid, c);
+        syncCockpitCardPrice(cockpitGrid, c, {
+          animatePrice: true,
+          prevPrice: oldPrice,
+          prefersReducedMotion,
+        });
         const isRowHidden = Boolean(refs && refs.rowEl && refs.rowEl.style.display === 'none');
         if (refs) {
           if (isRowHidden) {
@@ -428,6 +477,7 @@
       updateSyncStatusBadge('ok', '币安 60s 轮询');
       updateKpiCards(candidatesState);
       if (sortColumn && sortMetricChanged) applySortOrder();
+      syncActivePositionsForCockpit();
       if (manual) showToast(`已同步最新行情 (${candidatesState.length} 标的)`);
     } catch (e) {
       if (e.name !== 'AbortError') {
@@ -718,11 +768,29 @@
       KlineModal.setNavMeta(idx, visible.length);
     }
     const candidate = candidatesState.find((c) => c.symbol === sym) || null;
-    KlineModal.open(sym, tvSym, triggerEl, candidate ? { type: 'candidate', candidate } : undefined);
-    if (requestedInterval) {
-      const ivBtn = document.querySelector(`.modal-interval-btn[data-interval="${requestedInterval}"]`);
-      if (ivBtn) ivBtn.click();
+    KlineModal.open(
+      sym,
+      tvSym,
+      triggerEl,
+      candidate ? { type: 'candidate', candidate } : undefined,
+      requestedInterval ? { interval: requestedInterval } : undefined
+    );
+  }
+
+  function openPositionChartModal(sym, tvSym, side, triggerEl) {
+    if (!KlineModal) return;
+    const symList = activePositionsBySym.get(sym) || [];
+    const pos = symList.find((p) => String(p.side || '').toUpperCase() === String(side || '').toUpperCase()) || symList[0] || null;
+    if (!pos) {
+      openCandidateChartModal(sym, tvSym, triggerEl, '1h');
+      return;
     }
+    const allPos = Array.isArray(activePositionsList) ? activePositionsList : [];
+    const idx = allPos.indexOf(pos);
+    if (typeof KlineModal.setNavMeta === 'function') {
+      KlineModal.setNavMeta(idx >= 0 ? idx : 0, allPos.length);
+    }
+    KlineModal.open(sym, tvSym, triggerEl, { type: 'position', position: pos }, { interval: '1h' });
   }
 
   function navigateModalSymbol(delta) {
@@ -738,6 +806,15 @@
 
   if (cockpitGrid) {
     cockpitGrid.addEventListener('click', (e) => {
+      const posBtn = e.target.closest('.btn-preview-pos-kline');
+      if (posBtn) {
+        e.stopPropagation();
+        const sym = posBtn.getAttribute('data-sym');
+        const tvSym = posBtn.getAttribute('data-tv-sym');
+        const side = posBtn.getAttribute('data-side');
+        if (sym && tvSym) openPositionChartModal(sym, tvSym, side, posBtn);
+        return;
+      }
       const previewBtn = e.target.closest('.btn-preview-kline');
       if (!previewBtn) return;
       e.stopPropagation();
@@ -870,6 +947,7 @@
       }
     } else if (e.key === '/' && !isEditableActive && !hasModifier) {
       e.preventDefault();
+      if (tableDetailsEl && !tableDetailsEl.open) tableDetailsEl.open = true;
       if (searchInput) searchInput.focus();
     } else if (!isEditableActive && !hasModifier) {
       const isInteractiveFocused = Boolean(
@@ -928,6 +1006,7 @@
     if (pollController) { pollController.abort(); pollController = null; }
     if (snapshotController) { snapshotController.abort(); snapshotController = null; }
     if (versionController) { versionController.abort(); versionController = null; }
+    if (accountPositionsController) { accountPositionsController.abort(); accountPositionsController = null; }
     setButtonBusy(syncBtn, false);
   }
 
@@ -991,5 +1070,11 @@
   } else {
     updateSettleCountdown();
   }
+  if (tableDetailsEl) {
+    tableDetailsEl.addEventListener('toggle', () => {
+      if (tableDetailsEl.open) scheduleTableScrollResize();
+    });
+  }
   loadCandidateSnapshot({ force: true });
+  syncActivePositionsForCockpit();
 })();
