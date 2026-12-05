@@ -29,6 +29,7 @@ import binance_client as bc  # noqa: E402
 import binance_position_client as bpc  # noqa: E402
 import config  # noqa: E402
 import db_store  # noqa: E402
+import quant_metrics as qm  # noqa: E402
 import scan_second_leg_pool as ssp  # noqa: E402
 import trade_alert_daemon as tad  # noqa: E402
 import trade_enrichment as te  # noqa: E402
@@ -400,6 +401,18 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
 
 
 class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
+    def test_drawdown_never_exceeds_100pct_after_deposit_and_loss(self) -> None:
+        curve = [
+            {"timestamp": 1000, "equity": 477.91, "raw_equity": 477.91},
+            {"timestamp": 2000, "equity": 740.13, "raw_equity": 740.13},
+            {"timestamp": 3000, "equity": 84.97, "raw_equity": 84.97},
+        ]
+        # +513 USDT deposited before timestamp 3000 while losing peak profit + deposit
+        qm._recompute_curve_drawdowns(curve, initial_equity=477.91, effective_transfers=[(2500, 513.0)])
+        self.assertAlmostEqual(curve[-1]["drawdown_usd"], 1168.16, places=2)
+        self.assertLessEqual(curve[-1]["drawdown_pct"], 100.0)
+        self.assertAlmostEqual(curve[-1]["drawdown_pct"], 93.22, places=2)
+
     def test_drawings_summary_payload_parses_latest_15m_and_1h_lines(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             cache_path = Path(td) / "tradingview_drawings_ig0LuDL8.json"
@@ -623,7 +636,11 @@ R.syncCockpitCardPrice(fakeContainer, sample[0], {
   animatePrice: true, prevPrice: 99000, prefersReducedMotion: false, drawings: btcDrawings, nowMs,
 });
 assert.strictEqual(flashPriceEl.classList.contains('price-flash-up'), true, 'Expected price-flash-up on cockpit card price increase');
-assert.strictEqual(dist15El.textContent, '+1.0%', 'Expected live 15m trendline distance update');
+assert.strictEqual(dist15El.textContent, '距 +1.0%', 'Expected live 15m trendline distance update');
+const crossedCardHtml = makeEl();
+const zecCrossed = new Map([['ZECUSDT', { line_15m: { id: 'Z15', interval: '15', slope: 'DESC', t1: 1795490000, p1: 42, t2: 1795500000, p2: 40 }, line_1h: null }]]);
+R.renderCockpitCards(crossedCardHtml, [sample[2]], null, zecCrossed, nowMs);
+assert.ok(crossedCardHtml.innerHTML.includes('已穿 +5.9%'), 'Expected 已穿 label when price broke above descending line');
 
 // 2. Test kline-modal.js flat trendline overlay (position & candidate), ATR target price, v4.0 HUD, and single-fetch initialInterval
 const KM = sandbox.SecondLegKlineModal;
@@ -674,17 +691,61 @@ assert.ok(posHtml.includes('data-interval="1h"') && posHtml.includes('>1h图<'),
 assert.ok(posHtml.includes('ATR 待同步'), 'Expected explicit ATR 待同步 badge when ATR params missing');
 assert.ok(!posHtml.includes('+3.0%'), 'Must NOT fabricate 3.0% fallback when ATR params are null');
 
+T.updateKpis({
+  total_equity: 1104.0,
+  initial_capital: 477.91,
+  net_external_transfers: 1313.0,
+  total_return_pct: -38.36,
+  available_margin: 845.65,
+  position_margin: 0,
+  net_realized_pnl: -1389.56,
+  total_fee: 101.35,
+  total_funding_fee: 671.57,
+  total_unrealized_pnl: 0,
+  open_trades: 0,
+  win_rate_pct: 27.4,
+  win_count: 14,
+  loss_count: 37,
+  breakeven_count: 0,
+  closed_trades: 51,
+  profit_factor: 0.62,
+  avg_win: 162.18,
+  avg_loss: 98.92,
+  max_drawdown_pct: 93.22,
+  max_drawdown_usd: 1168.16,
+  sharpe_ratio: -2.19,
+  sortino_ratio: -3.41,
+  max_consecutive_wins: 4,
+  max_consecutive_losses: 10,
+  avg_hold_duration_str: '5h',
+}, getEl);
+assert.strictEqual(getEl('kpi-initial-capital').textContent, '净投入: $1,791', 'Expected net invested label when transfers exist');
+
 const accountData = {
   trade_history: [
+    { symbol: 'ACEUSDT', side: 'LONG', net_pnl: 10, pnl_pct: 1, outcome: 'WIN', closed_ts: 700, closed_at: '2026-12-01 12:00' },
+    { symbol: 'ACEUSDT', side: 'LONG', net_pnl: -20, pnl_pct: -2, outcome: 'LOSS', closed_ts: 600, closed_at: '2026-12-01 11:00' },
+    { symbol: 'AKEUSDT', side: 'LONG', net_pnl: -30, pnl_pct: -3, outcome: 'LOSS', closed_ts: 500, closed_at: '2026-12-01 10:00' },
+    { symbol: 'AKEUSDT', side: 'LONG', net_pnl: -40, pnl_pct: -4, outcome: 'LOSS', closed_ts: 400, closed_at: '2026-12-01 09:00' },
+    { symbol: 'INITUSDT', side: 'LONG', net_pnl: 50, pnl_pct: 5, outcome: 'WIN', closed_ts: 350, closed_at: '2026-12-01 08:00' },
+    { symbol: 'IDOLUSDT', side: 'LONG', net_pnl: -60, pnl_pct: -6, outcome: 'LOSS', closed_ts: 300, closed_at: '2026-12-01 07:00' },
+    { symbol: 'MMTUSDT', side: 'LONG', net_pnl: -70, pnl_pct: -7, outcome: 'LOSS', closed_ts: 250, closed_at: '2026-12-01 06:00' },
     { symbol: 'BTCUSDT', side: 'LONG', net_pnl: 250, pnl_pct: 2.5, outcome: 'WIN', closed_ts: 200, closed_at: '2026-12-05 12:00' },
-    { symbol: 'ETHUSDT', side: 'SHORT', net_pnl: 180, pnl_pct: 1.9, outcome: 'WIN', closed_ts: 100, closed_at: '2026-12-05 10:00' },
+    { symbol: 'ZECUSDT', side: 'SHORT', net_pnl: 180, pnl_pct: 1.9, outcome: 'WIN', closed_ts: 100, closed_at: '2026-12-05 10:00' },
   ],
 };
 T.renderHistoryTable(accountData, { column: 'closed_ts', asc: false }, 1, { getEl });
 const attrHtml = getEl('history-attribution-strip').innerHTML;
 assert.ok(attrHtml.includes('class="attr-filter-chip"') && attrHtml.includes('data-filter-type="side"') && attrHtml.includes('data-filter-type="symbol"'), 'Expected clickable attribution filter chips');
 assert.ok(attrHtml.includes('LONG') && attrHtml.includes('SHORT'));
-assert.ok(attrHtml.includes('BTC') && attrHtml.includes('ETH'));
+assert.ok(attrHtml.includes('BTC') && attrHtml.includes('ZEC'), 'Core watchlist symbols BTC & ZEC must be prioritized before old altcoins');
+assert.ok(attrHtml.indexOf('ZEC') < attrHtml.indexOf('ACE'), 'ZEC must appear before ACE in attribution chips');
+
+// Test core-coin filter toggle
+getEl('btn-history-watchlist-only').setAttribute('aria-pressed', 'true');
+T.renderHistoryTable(accountData, { column: 'closed_ts', asc: false }, 1, { getEl });
+assert.strictEqual(T.getLastHistoryPageRows().length, 2, 'Core-coin filter should isolate BTC & ZEC trades');
+getEl('btn-history-watchlist-only').setAttribute('aria-pressed', 'false');
 console.log('NODE_VM_OK');
 """
         proc = subprocess.run(

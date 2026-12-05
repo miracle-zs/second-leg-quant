@@ -198,6 +198,7 @@
 
     const sideSelect = getCachedEl('history-side-filter');
     const outcomeSelect = getCachedEl('history-outcome-filter');
+    const watchlistBtn = getCachedEl('btn-history-watchlist-only');
     [sideSelect, outcomeSelect].forEach((sel) => {
       if (sel && !sel.dataset.bound) {
         sel.dataset.bound = 'true';
@@ -208,6 +209,16 @@
       }
     });
 
+    if (watchlistBtn && !watchlistBtn.dataset.bound) {
+      watchlistBtn.dataset.bound = 'true';
+      watchlistBtn.addEventListener('click', () => {
+        const nextPressed = watchlistBtn.getAttribute('aria-pressed') !== 'true';
+        watchlistBtn.setAttribute('aria-pressed', nextPressed ? 'true' : 'false');
+        historyCurrentPage = 1;
+        renderHistoryTable();
+      });
+    }
+
     const resetBtn = getCachedEl('btn-reset-history-filter');
     if (resetBtn && !resetBtn.dataset.bound) {
       resetBtn.dataset.bound = 'true';
@@ -216,6 +227,7 @@
         if (searchInput) searchInput.value = '';
         if (sideSelect) sideSelect.value = '';
         if (outcomeSelect) outcomeSelect.value = '';
+        if (watchlistBtn) watchlistBtn.setAttribute('aria-pressed', 'false');
         HISTORY_SORT.column = 'closed_ts';
         HISTORY_SORT.asc = false;
         historyCurrentPage = 1;

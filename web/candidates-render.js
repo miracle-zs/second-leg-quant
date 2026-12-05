@@ -159,21 +159,62 @@
     return Number.isFinite(proj) && proj > 0 ? proj : null;
   }
 
+  function resolveDrawingSlope(line) {
+    if (!line || typeof line !== 'object') return 'FLAT';
+    if (line.slope) return String(line.slope).toUpperCase();
+    const p1 = Number(line.p1);
+    const p2 = Number(line.p2);
+    if (p2 < p1) return 'DESC';
+    if (p2 > p1) return 'ASC';
+    return 'FLAT';
+  }
+
+  function formatDrawingDistance(line, proj, currentPrice) {
+    if (proj === null || !isFiniteNum(currentPrice) || Number(currentPrice) <= 0) return null;
+    const distPct = ((proj - Number(currentPrice)) / Number(currentPrice)) * 100;
+    const absText = Math.abs(distPct).toFixed(1) + '%';
+    const slope = resolveDrawingSlope(line);
+    if (slope === 'DESC') {
+      if (distPct > 0) {
+        return {
+          text: `距 +${absText}`,
+          cls: distPct <= 1.5 ? 'text-[#f5c451] font-semibold' : 'text-[#9fb0c5]',
+          distPct,
+        };
+      }
+      return { text: `已穿 +${absText}`, cls: 'text-[#38d99f] font-semibold', distPct };
+    }
+    if (slope === 'ASC') {
+      if (distPct < 0) {
+        return {
+          text: `距 -${absText}`,
+          cls: Math.abs(distPct) <= 1.5 ? 'text-[#f5c451] font-semibold' : 'text-[#9fb0c5]',
+          distPct,
+        };
+      }
+      return { text: `已穿 -${absText}`, cls: 'text-[#f8717e] font-semibold', distPct };
+    }
+    return {
+      text: distPct >= 0 ? `线上 +${absText}` : `线下 -${absText}`,
+      cls: Math.abs(distPct) <= 1.5 ? 'text-[#f5c451] font-semibold' : 'text-[#9fb0c5]',
+      distPct,
+    };
+  }
+
   function buildDrawingChipHtml(line, intervalLabel, currentPrice, safeSym, safeTvSym, nowMs) {
     if (!line) {
-      return `<span class="cockpit-tl-empty text-[11px] font-mono text-[#647894]">${escapeHtml(intervalLabel)} 未画线</span>`;
+      return `<span class="cockpit-tl-empty text-[11px] font-mono text-[#7f91a8]">${escapeHtml(intervalLabel)} 未画线</span>`;
     }
-    const slope = String(line.slope || (Number(line.p2) < Number(line.p1) ? 'DESC' : (Number(line.p2) > Number(line.p1) ? 'ASC' : 'FLAT'))).toUpperCase();
+    const slope = resolveDrawingSlope(line);
     const slopeText = slope === 'DESC' ? '下降线' : (slope === 'ASC' ? '上升线' : '水平线');
     const dotCol = intervalLabel === '1h' ? 'bg-[#f0b429]' : 'bg-[#60a5fa]';
     const proj = projectLogTrendlinePrice(line, nowMs);
+    const dist = formatDrawingDistance(line, proj, currentPrice);
     let distHtml = '';
     let titleStr = `TV ${intervalLabel} ${slopeText}`;
-    if (proj !== null && isFiniteNum(currentPrice) && Number(currentPrice) > 0) {
-      const distPct = ((proj - Number(currentPrice)) / Number(currentPrice)) * 100;
-      const nearCls = Math.abs(distPct) <= 1.5 ? 'text-[#f5c451] font-semibold' : 'text-[#9fb0c5]';
-      distHtml = `<span class="cockpit-tl-dist ${nearCls}" data-tl-interval="${escapeHtml(intervalLabel)}">${escapeHtml(formatSignedPct(distPct, 1))}</span>`;
-      titleStr += ` · 当前投影 $${formatCryptoPrice(proj)} (距现价 ${formatSignedPct(distPct, 2)})，点击看图`;
+    if (dist) {
+      distHtml = `<span class="cockpit-tl-dist ${dist.cls}" data-tl-interval="${escapeHtml(intervalLabel)}">${escapeHtml(dist.text)}</span>`;
+      titleStr += ` · 当前投影 $${formatCryptoPrice(proj)} (${dist.text})，点击看图`;
     }
     return `<button type="button" class="btn-preview-kline cockpit-tl-chip inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[3px] bg-[#151c27] hover:bg-[#1d2736] border border-[#283446] hover:border-[#3b4d66] text-[11px] font-mono tabular-nums text-[#f1f5f9] transition-colors" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="${escapeHtml(intervalLabel)}" title="${escapeHtml(titleStr)}">
       <span class="w-1.5 h-1.5 rounded-full ${dotCol}" aria-hidden="true"></span>
@@ -455,11 +496,10 @@
         const distEl = card.querySelector(`.cockpit-tl-dist[data-tl-interval="${intervalLabel}"]`);
         if (!distEl) return;
         const proj = projectLogTrendlinePrice(line, nowMs);
-        if (proj === null) return;
-        const distPct = ((proj - Number(c.price)) / Number(c.price)) * 100;
-        const nearCls = Math.abs(distPct) <= 1.5 ? 'text-[#f5c451] font-semibold' : 'text-[#9fb0c5]';
-        setIfChanged(distEl, 'textContent', formatSignedPct(distPct, 1));
-        setIfChanged(distEl, 'className', `cockpit-tl-dist ${nearCls}`);
+        const dist = formatDrawingDistance(line, proj, c.price);
+        if (!dist) return;
+        setIfChanged(distEl, 'textContent', dist.text);
+        setIfChanged(distEl, 'className', `cockpit-tl-dist ${dist.cls}`);
       };
       updateDist('15m', drawings.line_15m);
       updateDist('1h', drawings.line_1h);

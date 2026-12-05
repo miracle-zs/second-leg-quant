@@ -239,7 +239,13 @@ def _recompute_curve_drawdowns(
                 transfer_idx += 1
             adjusted_equity = s_raw_eq - net_flow
             peak_adjusted = max(peak_adjusted, adjusted_equity)
-            peak_capital_base = max(peak_capital_base, peak_adjusted, initial_equity + max(0.0, net_flow))
+            # Peak capital base includes both peak cumulative profits and any fresh net deposits at risk,
+            # guaranteeing drawdown_pct stays within [0%, 100%] whenever equity >= 0.
+            peak_capital_base = max(
+                peak_capital_base,
+                peak_adjusted + max(0.0, net_flow),
+                initial_equity + max(0.0, net_flow),
+            )
 
             drawdown = max(0.0, peak_adjusted - adjusted_equity)
             dd_usd = round(drawdown, 2)

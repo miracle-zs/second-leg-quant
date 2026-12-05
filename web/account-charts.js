@@ -423,11 +423,11 @@
         const baselineVal = hasInitialCapital
           ? (Number(summary.initial_capital) + (isFiniteNumber(summary.net_external_transfers) ? Number(summary.net_external_transfers) : 0))
           : null;
+        const hasTransfers = isFiniteNumber(summary.net_external_transfers) && Math.abs(Number(summary.net_external_transfers)) >= 0.01;
+        setText('equity-baseline-legend-label', hasTransfers ? '净投入线' : '本金线');
         if (hasInitialCapital) {
-          const hasTransfers = isFiniteNumber(summary.net_external_transfers);
-          const netTransfers = hasTransfers ? Number(summary.net_external_transfers) : 0;
           datasets.push({
-            label: hasTransfers && netTransfers !== 0 ? '净投入基准线' : '本金基准线',
+            label: hasTransfers ? '净投入基准线' : '本金基准线',
             data: chartEquityCurve.map(() => baselineVal),
             borderColor: '#7f91a8',
             borderDash: [4, 4],
@@ -436,6 +436,7 @@
             fill: false,
           });
         }
+        const allNonNegative = eqValues.every((v) => v >= 0) && (baselineVal === null || baselineVal >= 0);
         upsertChart('eq', eqCanvas, {
           type: 'line',
           plugins: [emptyStatePlugin],
@@ -467,6 +468,7 @@
             scales: {
               x: { grid: { display: false }, ticks: { maxTicksLimit: 7, maxRotation: 0, autoSkipPadding: 14, padding: 6, font: { size: 10 } } },
               y: {
+                min: allNonNegative ? 0 : undefined,
                 grace: '6%',
                 grid: { color: 'rgba(34, 43, 56, 0.6)' },
                 ticks: { padding: 6, font: { size: 10 }, callback: formatAxisUsd },

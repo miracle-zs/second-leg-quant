@@ -211,13 +211,32 @@
     return el;
   }
 
+  const DEFAULT_CORE_WATCHLIST = ['BTCUSDT', 'ETHUSDT', 'ZECUSDT'];
+
+  function getCoreWatchlistSymbols() {
+    const cfg = typeof Common.getConfig === 'function' ? Common.getConfig() : null;
+    const raw = cfg && Array.isArray(cfg.watchlist_symbols) && cfg.watchlist_symbols.length > 0
+      ? cfg.watchlist_symbols
+      : DEFAULT_CORE_WATCHLIST;
+    return raw.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean);
+  }
+
   function updateKpis(summary, getEl) {
     setText('kpi-total-equity', formatMoney(summary.total_equity), getEl);
-    setText(
-      'kpi-initial-capital',
-      '本金: ' + (isFiniteNumber(summary.initial_capital) ? formatMoney(summary.initial_capital, { decimals: 0 }) : '--'),
-      getEl
-    );
+    const hasInitial = isFiniteNumber(summary.initial_capital);
+    const netTransfers = isFiniteNumber(summary.net_external_transfers) ? Number(summary.net_external_transfers) : 0;
+    const hasTransfers = Math.abs(netTransfers) >= 0.01;
+    const capText = !hasInitial
+      ? '本金: --'
+      : (hasTransfers
+        ? ('净投入: ' + formatMoney(Number(summary.initial_capital) + netTransfers, { decimals: 0 }))
+        : ('本金: ' + formatMoney(summary.initial_capital, { decimals: 0 })));
+    const capEl = setText('kpi-initial-capital', capText, getEl);
+    if (capEl) {
+      capEl.title = (hasInitial && hasTransfers)
+        ? ('初始本金 ' + formatMoney(summary.initial_capital) + ' + 净划转 ' + formatMoney(netTransfers, { signed: true }))
+        : '';
+    }
 
     const retEl = setText('kpi-total-return', formatSignedPct(summary.total_return_pct), getEl);
     setSignedColorClass(retEl, summary.total_return_pct);
@@ -585,9 +604,13 @@
     const searchInput = typeof getEl === 'function' ? getEl('history-search-input') : global.document.getElementById('history-search-input');
     const sideSelect = typeof getEl === 'function' ? getEl('history-side-filter') : global.document.getElementById('history-side-filter');
     const outcomeSelect = typeof getEl === 'function' ? getEl('history-outcome-filter') : global.document.getElementById('history-outcome-filter');
+    const watchlistBtn = typeof getEl === 'function' ? getEl('btn-history-watchlist-only') : global.document.getElementById('btn-history-watchlist-only');
     const query = (searchInput ? searchInput.value : '').trim().toLowerCase();
     const sideFilter = sideSelect ? sideSelect.value : '';
     const outcomeFilter = outcomeSelect ? outcomeSelect.value : '';
+    const watchlistOnly = Boolean(
+      watchlistBtn && typeof watchlistBtn.getAttribute === 'function' && watchlistBtn.getAttribute('aria-pressed') === 'true'
+    );
     const col = sortState.column;
     const asc = sortState.asc;
 
@@ -598,13 +621,18 @@
       historyFilterCache.query === query &&
       historyFilterCache.sideFilter === sideFilter &&
       historyFilterCache.outcomeFilter === outcomeFilter &&
+      historyFilterCache.watchlistOnly === watchlistOnly &&
       historyFilterCache.col === col &&
       historyFilterCache.asc === asc
     ) {
       return historyFilterCache.rows;
     }
 
+    const coreSet = watchlistOnly ? new Set(getCoreWatchlistSymbols()) : null;
     const filtered = history.filter((h) => {
+      if (coreSet && !coreSet.has(String(h.symbol || '').trim().toUpperCase())) {
+        return false;
+      }
       if (sideFilter && String(h.side || '').trim().toUpperCase() !== sideFilter) {
         return false;
       }
@@ -641,6 +669,7 @@
       query,
       sideFilter,
       outcomeFilter,
+      watchlistOnly,
       col,
       asc,
       rows: filtered,
@@ -761,8 +790,17 @@
         const chips = [];
         if (bySide.LONG.n > 0) chips.push(renderChip('LONG', bySide.LONG, 'side', 'LONG'));
         if (bySide.SHORT.n > 0) chips.push(renderChip('SHORT', bySide.SHORT, 'side', 'SHORT'));
+        const coreBases = getCoreWatchlistSymbols().map((s) => s.replace(/USDT$/, ''));
+        const coreBaseSet = new Set(coreBases);
+        const orderedSyms = [];
+        coreBases.forEach((base) => {
+          if (bySym.has(base)) orderedSyms.push([base, bySym.get(base)]);
+        });
         Array.from(bySym.entries())
+          .filter(([symKey]) => !coreBaseSet.has(symKey))
           .sort((a, b) => b[1].n - a[1].n)
+          .forEach((entry) => orderedSyms.push(entry));
+        orderedSyms
           .slice(0, 5)
           .forEach(([symKey, stats]) => chips.push(renderChip(symKey, stats, 'symbol', symKey)));
         attrStrip.hidden = chips.length === 0;

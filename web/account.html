@@ -225,7 +225,7 @@
                 <span id="equity-range-label" class="text-[11px] text-[#7f91a8] font-mono tabular-nums">--</span>
                 <span class="inline-flex items-center gap-2 text-[10px] text-[#7f91a8] sm:border-l sm:border-[#222b38] sm:pl-2.5">
                   <span class="inline-flex items-center gap-1"><span class="w-2.5 h-0.5 bg-[#3b82f6] inline-block"></span>净值</span>
-                  <span class="inline-flex items-center gap-1"><span class="w-2.5 h-0 border-t border-dashed inline-block" style="border-color: #7f91a8"></span>本金线</span>
+                  <span class="inline-flex items-center gap-1"><span class="w-2.5 h-0 border-t border-dashed inline-block" style="border-color: #7f91a8"></span><span id="equity-baseline-legend-label">本金线</span></span>
                 </span>
               </div>
               <div class="flex items-center gap-1.5 text-[11px] font-sans tabular-nums">
@@ -292,6 +292,7 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5 text-xs">
+              <button id="btn-history-watchlist-only" type="button" aria-pressed="false" class="filter-chip-btn" title="仅显示 BTC / ETH / ZEC 核心观察池成交">仅核心币</button>
               <div class="relative">
                 <svg class="w-3.5 h-3.5 text-[#7f91a8] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.4"/>
