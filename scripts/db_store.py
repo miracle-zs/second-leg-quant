@@ -187,7 +187,7 @@ def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
     return row is not None
 
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:

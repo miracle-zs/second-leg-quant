@@ -595,6 +595,11 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         )
 
     def test_backfill_five_tf_resonance_signals_replay_and_idempotency(self) -> None:
+        # Simulate pre-existing schema v1 SQLite database without signal_events table
+        with db_store.transaction(self.db_path) as conn:
+            conn.execute("DROP TABLE IF EXISTS signal_events")
+            conn.execute("PRAGMA user_version = 1")
+
         now_sec = 1_796_544_000
         step_map = {"4h": 14400, "1h": 3600, "15m": 900, "5m": 300, "1m": 60}
 
