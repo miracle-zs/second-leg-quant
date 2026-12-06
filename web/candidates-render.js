@@ -15,50 +15,12 @@
 
   const priceFlashTimers = new WeakMap();
 
-  const REGIME_SPECS = {
-    TREND_LONG: {
-      badgeText: '流畅多头',
-      badgeClass: 'inline-flex items-center px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-semibold bg-[#22c58b]/15 text-[#38d99f] border border-[#22c58b]/35',
-      cardAccent: 'border-t-2 border-t-[#22c58b]',
-      actionHint: '15m 下降线突破做多 · 1h 上升线防守',
-    },
-    TREND_SHORT: {
-      badgeText: '流畅空头',
-      badgeClass: 'inline-flex items-center px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-semibold bg-[#f25565]/15 text-[#f8717e] border border-[#f25565]/35',
-      cardAccent: 'border-t-2 border-t-[#f25565]',
-      actionHint: '15m 上升线跌破做空 · 1h 下降线防守',
-    },
-    PULLBACK_LONG: {
-      badgeText: '多头回踩',
-      badgeClass: 'inline-flex items-center px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-semibold bg-[#f0b429]/15 text-[#f5c451] border border-[#f0b429]/35',
-      cardAccent: 'border-t-2 border-t-[#f0b429]',
-      actionHint: '4h多头 / 1h回踩 · 画 15m 下降线等突破',
-    },
-    PULLBACK_SHORT: {
-      badgeText: '空头反抽',
-      badgeClass: 'inline-flex items-center px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-semibold bg-[#f0b429]/15 text-[#f5c451] border border-[#f0b429]/35',
-      cardAccent: 'border-t-2 border-t-[#f0b429]',
-      actionHint: '4h空头 / 1h反抽 · 画 15m 上升线等跌破',
-    },
-    RANGE: {
-      badgeText: '震荡观望',
-      badgeClass: 'inline-flex items-center px-1.5 py-0.5 rounded-[3px] text-[10px] font-sans font-medium bg-[#151c27] text-[#9fb0c5] border border-[#283446]',
-      cardAccent: 'border-t-2 border-t-[#324055]',
-      actionHint: '趋势效率偏低 · 保持观望不硬做',
-    },
-  };
+  const VALID_REGIMES = new Set(['TREND_LONG', 'TREND_SHORT', 'PULLBACK_LONG', 'PULLBACK_SHORT', 'RANGE']);
 
   function isValidFundingIntervalHours(val) {
     if (!isFiniteNum(val)) return false;
     const num = Number(val);
     return Number.isInteger(num) && num > 0;
-  }
-
-  function formatBillionsOrMillions(val) {
-    if (!isFiniteNum(val)) return '--';
-    const num = Number(val);
-    if (Math.abs(num) >= 1e9) return '$' + (num / 1e9).toFixed(2) + 'B';
-    return '$' + (num / 1e6).toFixed(1) + 'M';
   }
 
   function formatSignedUsdCompact(val) {
@@ -71,7 +33,7 @@
   }
 
   function classifyCandidate(c) {
-    const regime = typeof c.regime === 'string' && REGIME_SPECS[c.regime] ? c.regime : 'RANGE';
+    const regime = typeof c.regime === 'string' && VALID_REGIMES.has(c.regime) ? c.regime : 'RANGE';
     c.regime = regime;
     c.is_trend_long = regime === 'TREND_LONG';
     c.is_trend_short = regime === 'TREND_SHORT';
@@ -80,41 +42,6 @@
     c.is_actionable = !c.is_range;
     c.is_neg_funding = isFiniteNum(c.funding_rate_4h_pct) && Number(c.funding_rate_4h_pct) < 0;
     c.is_healthy_funding = isFiniteNum(c.funding_rate_4h_pct) && Math.abs(Number(c.funding_rate_4h_pct)) <= 0.03;
-  }
-
-  function getRegimeSpec(regime) {
-    return REGIME_SPECS[regime] || REGIME_SPECS.RANGE;
-  }
-
-  function getFundingColorClass(fr4h) {
-    if (!isFiniteNum(fr4h)) return 'text-[#7f91a8]';
-    const val = Number(fr4h);
-    if (val <= -0.025) return 'text-[#f8717e] font-semibold';
-    if (val >= 0.03) return 'text-[#f5c451] font-semibold';
-    if (val < 0) return 'text-[#f8717e]';
-    return 'text-[#9fb0c5]';
-  }
-
-  function getPosBarColor(posPct) {
-    if (!isFiniteNum(posPct)) return 'bg-[#3b82f6]';
-    if (posPct <= 25) return 'bg-[#22c58b]';
-    if (posPct >= 75) return 'bg-[#f0b429]';
-    return 'bg-[#3b82f6]';
-  }
-
-  function computePositionPct(p, low, high) {
-    if (!isFiniteNum(p) || !isFiniteNum(low) || !isFiniteNum(high) || high <= low) return null;
-    return Math.max(0, Math.min(100, ((p - low) / (high - low)) * 100));
-  }
-
-  function formatCompactDuration(c) {
-    if (!isFiniteNum(c.regime_duration_hours) || Number(c.regime_duration_hours) < 0) return '';
-    const hrs = Math.floor(Number(c.regime_duration_hours));
-    if (hrs === 0) return '刚切换';
-    if (hrs < 24) return `${hrs}h`;
-    const days = Math.floor(hrs / 24);
-    const rem = hrs % 24;
-    return rem > 0 ? `${days}d${rem}h` : `${days}d`;
   }
 
   function buildTfPill(label, dir, opts) {
@@ -409,11 +336,13 @@
       const safeTvSym = escapeHtml(tvSym);
       const tv15Url = getTvUrl(tvSym, null, '15m');
       const tv1hUrl = getTvUrl(tvSym, null, '1h');
-      const spec = getRegimeSpec(c.regime);
       const symPositions = positionsBySym && typeof positionsBySym.get === 'function' ? positionsBySym.get(sym) : null;
       const symDrawings = drawingsBySym && typeof drawingsBySym.get === 'function' ? drawingsBySym.get(sym) : null;
       const symResonance = resonanceBySym && typeof resonanceBySym.get === 'function' ? resonanceBySym.get(sym) : null;
       const resState = symResonance && typeof symResonance.state === 'string' ? symResonance.state.toUpperCase() : 'NONE';
+      const cardAccent = resState === 'LONG'
+        ? 'border-t-2 border-t-[#22c58b]'
+        : (resState === 'SHORT' ? 'border-t-2 border-t-[#f25565]' : 'border-t-2 border-t-[#283446]');
       const resBadgeHtml = resState === 'LONG'
         ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono font-semibold bg-[#22c58b]/20 text-[#38d99f] border border-[#22c58b]/45" title="4h/1h/15m/5m/1m 五周期 EMA(5/10) 全多共振">5周期多共振</span>'
         : (resState === 'SHORT'
@@ -426,88 +355,50 @@
         ? (c.price_chg_24h > 0 ? 'text-[#38d99f]' : (c.price_chg_24h < 0 ? 'text-[#f8717e]' : 'text-[#f1f5f9]'))
         : 'text-[#7f91a8]';
       const chgStr = escapeHtml(formatSignedPct(c.price_chg_24h, 2));
-      const posPct = computePositionPct(c.price, c.low_24h, c.high_24h);
-      const posWidth = posPct !== null ? posPct.toFixed(1) : '0.0';
-      const posBarCol = getPosBarColor(posPct);
-      const posTitle = posPct !== null
-        ? `24h 振幅区间 $${formatCryptoPrice(c.low_24h)} ~ $${formatCryptoPrice(c.high_24h)}（现价分位 ${Math.round(posPct)}%）`
-        : '24h 振幅区间';
-
-      const durText = formatCompactDuration(c);
-      const durTitle = c.regime_entry_time ? `状态进入时间: ${c.regime_entry_time}` : '';
-      const durHtml = durText
-        ? `<span class="text-[11px] font-mono tabular-nums text-[#7f91a8]" title="${escapeHtml(durTitle)}">${escapeHtml(durText)}</span>`
-        : '';
 
       const atrStr = isFiniteNum(c.atr_1h_pct) ? `${Number(c.atr_1h_pct).toFixed(2)}%` : '--';
       const beStr = isFiniteNum(c.atr_activation_pct) && isFiniteNum(c.atr_lock_pct)
         ? `+${Number(c.atr_activation_pct).toFixed(1)}%→+${Number(c.atr_lock_pct).toFixed(1)}%`
         : '--';
-      const adxStr = isFiniteNum(c.adx_1h) ? Number(c.adx_1h).toFixed(1) : '--';
-      const erStr = isFiniteNum(c.er_1h) ? Number(c.er_1h).toFixed(2) : '--';
-      const frStr = escapeHtml(formatSignedPct(c.funding_rate_4h_pct, 4));
-      const frCol = getFundingColorClass(c.funding_rate_4h_pct);
-      const oiStr = isFiniteNum(c.open_interest_usd) ? formatBillionsOrMillions(c.open_interest_usd) : '--';
 
       const lines15m = getIntervalLines(symDrawings, '15m');
       const lines1h = getIntervalLines(symDrawings, '1h');
       const tl15Html = buildDrawingGroupHtml(lines15m, '15m', c.price, safeSym, safeTvSym, tsNow);
       const tl1hHtml = buildDrawingGroupHtml(lines1h, '1h', c.price, safeSym, safeTvSym, tsNow);
 
-      return `<article class="cockpit-card ledger-frame ${spec.cardAccent} p-4 flex flex-col justify-between gap-3.5" data-cockpit-sym="${safeSym}">
-        <div>
-          <div class="flex items-start justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0 flex-wrap">
-              <button type="button" class="btn-preview-kline text-left hover:opacity-85 transition-opacity" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="15m">
-                <span class="text-lg font-bold font-sans text-[#f1f5f9] tracking-tight">${escapeHtml(sym.replace(/USDT$/, ''))}</span><span class="text-[11px] font-mono text-[#7f91a8]">USDT</span>
-              </button>
-              <span class="${spec.badgeClass}" title="${escapeHtml(spec.actionHint)}">${spec.badgeText}</span>
-              ${resBadgeHtml}
-              ${durHtml}
-            </div>
-            <div class="text-right font-mono tabular-nums shrink-0">
-              <div class="cockpit-price text-xl font-bold text-[#f1f5f9] leading-tight tracking-tight">$${priceStr}</div>
-              <div class="cockpit-chg text-xs font-semibold mt-0.5 ${chgCls}">${chgStr}</div>
-            </div>
+      return `<article class="cockpit-card ledger-frame ${cardAccent} p-4 flex flex-col justify-between gap-3" data-cockpit-sym="${safeSym}">
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0 flex-wrap">
+            <button type="button" class="btn-preview-kline text-left hover:opacity-85 transition-opacity" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="15m">
+              <span class="text-lg font-bold font-sans text-[#f1f5f9] tracking-tight">${escapeHtml(sym.replace(/USDT$/, ''))}</span><span class="text-[11px] font-mono text-[#7f91a8]">USDT</span>
+            </button>
+            ${resBadgeHtml}
           </div>
-          <div class="mt-2.5 h-[2px] w-full bg-[#1c2532] rounded-[1px] overflow-hidden" title="${escapeHtml(posTitle)}">
-            <div class="cockpit-pos-bar sym-pos-bar h-full ${posBarCol}" style="width: ${posWidth}%"></div>
+          <div class="text-right font-mono tabular-nums shrink-0">
+            <div class="cockpit-price text-xl font-bold text-[#f1f5f9] leading-tight tracking-tight">$${priceStr}</div>
+            <div class="cockpit-chg text-xs font-semibold mt-0.5 ${chgCls}">${chgStr}</div>
           </div>
         </div>
 
         ${posStripHtml}
 
-        <div class="space-y-2.5">
-          <div class="flex items-center justify-between gap-2 flex-wrap">
-            ${buildTimeframeMatrixHtml(c, symResonance, safeSym, safeTvSym)}
-            <div class="text-[11px] font-mono tabular-nums text-right" title="建仓锁定 1h ATR(14)% 自动计算动态保本激活与锁利线">
-              <span class="text-[#9fb0c5]">ATR</span>
-              <span class="text-[#f1f5f9] font-semibold ml-1">${escapeHtml(atrStr)}</span>
-              <span class="text-[#8ab8ff] ml-1.5">${escapeHtml(beStr)}</span>
-            </div>
-          </div>
-
-          <div class="flex items-center justify-between gap-2 flex-wrap px-2.5 py-1.5 rounded-[4px] bg-[#0e131b] border border-[#1c2532]">
-            <div class="flex items-center gap-1.5 flex-wrap">${tl15Html}</div>
-            <div class="flex items-center gap-1.5 flex-wrap">${tl1hHtml}</div>
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          ${buildTimeframeMatrixHtml(c, symResonance, safeSym, safeTvSym)}
+          <div class="text-[11px] font-mono tabular-nums text-right" title="建仓锁定 1h ATR(14)% 自动计算动态保本激活与锁利线">
+            <span class="text-[#9fb0c5]">ATR</span>
+            <span class="text-[#f1f5f9] font-semibold ml-1">${escapeHtml(atrStr)}</span>
+            <span class="text-[#8ab8ff] ml-1.5">${escapeHtml(beStr)}</span>
           </div>
         </div>
 
-        <div class="space-y-2.5">
-          <div class="flex items-center justify-between gap-2 flex-wrap text-[11px] font-mono tabular-nums text-[#7f91a8]">
-            <span>ADX ${escapeHtml(adxStr)} · ER ${escapeHtml(erStr)}</span>
-            <span>资费 <span class="cockpit-fr ${frCol}">${frStr}</span> · OI ${escapeHtml(oiStr)}</span>
+        <div class="flex items-center justify-between gap-2 flex-wrap pt-2.5 border-t border-[#1c2532]">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            ${tl15Html}
+            ${tl1hHtml}
           </div>
-
-          <div class="flex items-center justify-between gap-2 pt-2.5 border-t border-[#1c2532]">
-            <div class="flex items-center gap-1.5">
-              <button type="button" class="btn-preview-kline cockpit-btn" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="15m">15m图</button>
-              <button type="button" class="btn-preview-kline cockpit-btn" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="1h">1h图</button>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <a href="${escapeHtml(tv15Url)}" target="_blank" rel="noopener noreferrer" class="cockpit-btn cockpit-btn-tv" title="在 TradingView 15m 画入场线"><span>TV 15m</span>${EXT_ARROW_SVG}</a>
-              <a href="${escapeHtml(tv1hUrl)}" target="_blank" rel="noopener noreferrer" class="cockpit-btn cockpit-btn-tv" title="在 TradingView 1h 画防守线"><span>TV 1h</span>${EXT_ARROW_SVG}</a>
-            </div>
+          <div class="flex items-center gap-1.5 shrink-0 ml-auto">
+            <a href="${escapeHtml(tv15Url)}" target="_blank" rel="noopener noreferrer" class="cockpit-btn cockpit-btn-tv" title="在 TradingView 15m 画入场线"><span>TV 15m</span>${EXT_ARROW_SVG}</a>
+            <a href="${escapeHtml(tv1hUrl)}" target="_blank" rel="noopener noreferrer" class="cockpit-btn cockpit-btn-tv" title="在 TradingView 1h 画防守线"><span>TV 1h</span>${EXT_ARROW_SVG}</a>
           </div>
         </div>
       </article>`;
@@ -528,8 +419,6 @@
     } = opts || {};
     const priceEl = card.querySelector('.cockpit-price');
     const chgEl = card.querySelector('.cockpit-chg');
-    const frEl = card.querySelector('.cockpit-fr');
-    const posBarEl = card.querySelector('.cockpit-pos-bar');
 
     if (priceEl && isFiniteNum(c.price)) {
       if (animatePrice && prevPrice !== undefined && prevPrice !== c.price && !prefersReducedMotion) {
@@ -541,16 +430,6 @@
       setIfChanged(chgEl, 'textContent', formatSignedPct(c.price_chg_24h, 2));
       const chgCls = c.price_chg_24h > 0 ? 'text-[#38d99f]' : (c.price_chg_24h < 0 ? 'text-[#f8717e]' : 'text-[#f1f5f9]');
       setIfChanged(chgEl, 'className', `cockpit-chg text-xs font-semibold mt-0.5 ${chgCls}`);
-    }
-    const posPct = computePositionPct(c.price, c.low_24h, c.high_24h);
-    if (posBarEl && posPct !== null) {
-      const nextWidth = posPct.toFixed(1) + '%';
-      if (posBarEl.style && posBarEl.style.width !== nextWidth) posBarEl.style.width = nextWidth;
-      setIfChanged(posBarEl, 'className', `cockpit-pos-bar sym-pos-bar h-full ${getPosBarColor(posPct)}`);
-    }
-    if (frEl && isFiniteNum(c.funding_rate_4h_pct)) {
-      setIfChanged(frEl, 'textContent', formatSignedPct(c.funding_rate_4h_pct, 4));
-      setIfChanged(frEl, 'className', `cockpit-fr ${getFundingColorClass(c.funding_rate_4h_pct)}`);
     }
     if (drawings && isFiniteNum(c.price) && Number(c.price) > 0) {
       const updateGroupDist = (intervalLabel) => {
@@ -608,28 +487,13 @@
     return oldPrice;
   }
 
-  function collectNewlyEnteredResonance(list, prevMap, hasLoadedOnce) {
-    const currentMap = new Map();
-    const entered = [];
-    for (let i = 0; i < list.length; i += 1) {
-      const c = list[i];
-      currentMap.set(c.symbol, c.regime);
-      if (hasLoadedOnce && c.is_actionable && prevMap.get(c.symbol) !== c.regime) {
-        entered.push(`${c.symbol.replace(/USDT$/, '')}(${getRegimeSpec(c.regime).badgeText})`);
-      }
-    }
-    return { currentSet: currentMap, entered };
-  }
-
   global.SecondLegCandidatesRender = Object.freeze({
     isValidFundingIntervalHours,
-    formatMillions: formatBillionsOrMillions,
     classifyCandidate,
     projectLogTrendlinePrice,
     renderCockpitCards,
     renderWatchlistPositionSummary,
     syncCockpitCardPrice,
     applyLiveTickerToCandidate,
-    collectNewlyEnteredResonance,
   });
 })(window);

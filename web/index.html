@@ -58,12 +58,6 @@
             </svg>
             <span>刷新</span>
           </button>
-          <button id="btn-toggle-drawer" type="button" aria-expanded="false" aria-controls="tv-drawer" class="px-2.5 py-1 text-xs font-medium rounded-[4px] bg-[#151c27] hover:bg-[#1d2736] text-[#9fb0c5] hover:text-[#f1f5f9] border border-[#283446] hover:border-[#3b4d66] inline-flex items-center gap-1.5 transition-colors" title="展开或收起 15m 入场 / 1h 风控 / ATR 保本纪律速查">
-            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M2.5 4.5H13.5M2.5 8H10.5M2.5 11.5H13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-            <span>速查</span>
-          </button>
         </div>
       </div>
     </div>
@@ -72,51 +66,6 @@
   <div class="w-full max-w-[1680px] mx-auto px-3 sm:px-5 py-4">
 
     <main class="space-y-4">
-      <!-- On-Demand Execution Quick Reference Sheet -->
-      <section id="tv-drawer" aria-label="双向趋势四步执行速查" class="hidden ledger-frame overflow-hidden text-xs">
-        <div class="flex items-center justify-between px-3.5 py-2 bg-[#151c27] border-b border-[#222b38] gap-2">
-          <div class="flex items-center gap-3 flex-wrap">
-            <h2 class="text-xs font-semibold text-[#f1f5f9]">双向趋势四步执行基准</h2>
-            <span class="text-[#9fb0c5] font-sans text-[11px]">TV 快捷键：对数 <kbd class="px-1.5 py-0.5 bg-[#0b0e13] rounded-[3px] border border-[#283446] font-mono text-[#f1f5f9]">Alt+L</kbd> · 趋势线 <kbd class="px-1.5 py-0.5 bg-[#0b0e13] rounded-[3px] border border-[#283446] font-mono text-[#f1f5f9]">Alt+T</kbd> · 周期 <kbd class="px-1.5 py-0.5 bg-[#0b0e13] rounded-[3px] border border-[#283446] font-mono text-[#f1f5f9]">15</kbd> / <kbd class="px-1.5 py-0.5 bg-[#0b0e13] rounded-[3px] border border-[#283446] font-mono text-[#f1f5f9]">60</kbd></span>
-          </div>
-          <button id="btn-close-drawer" type="button" class="w-8 h-8 rounded-[4px] text-[#9fb0c5] hover:text-[#f1f5f9] hover:bg-[#222b38] inline-flex items-center justify-center transition-colors" aria-label="关闭速查">
-            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-          </button>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 bg-[#222b38] gap-px text-[12px] leading-relaxed">
-          <div class="ledger-cell p-3 space-y-1">
-            <div class="flex items-center justify-between">
-              <span class="font-semibold text-[#f1f5f9]">1. 4h/1h 趋势定势</span>
-              <span class="font-mono tabular-nums text-[11px] text-[#f5c451]">ADX · ER</span>
-            </div>
-            <p class="text-[#9fb0c5] text-[11px]">聚焦 BTC/ETH/ZEC 核心流畅标的；流畅多/空或 4h 顺势 1h 回踩准备开仓，震荡区保持观望。</p>
-          </div>
-          <div class="ledger-cell p-3 space-y-1">
-            <div class="flex items-center justify-between">
-              <span class="font-semibold text-[#f1f5f9]">2. 15m 双向画线入场</span>
-              <span class="font-sans text-[11px] text-[#38d99f]"><span class="font-mono">15m</span> 突破/跌破</span>
-            </div>
-            <p class="text-[#9fb0c5] text-[11px]">下降线 15m 收盘向上突破做多，上升线 15m 收盘向下跌破做空，后台每 15m 自动确认推送。</p>
-          </div>
-          <div class="ledger-cell p-3 space-y-1">
-            <div class="flex items-center justify-between">
-              <span class="font-semibold text-[#f1f5f9]">3. 1h 破线硬止损</span>
-              <span class="font-sans text-[11px] text-[#f8717e]"><span class="font-mono">1h</span> 整点收盘</span>
-            </div>
-            <p class="text-[#9fb0c5] text-[11px]">开仓后切 1h 图画防守线（未补画前自动沿用 15m 线兜底），1h 收盘多单跌破或空单上穿即止损。</p>
-          </div>
-          <div class="ledger-cell p-3 space-y-1">
-            <div class="flex items-center justify-between">
-              <span class="font-semibold text-[#f1f5f9]">4. 1h ATR 动态保本</span>
-              <span class="font-mono tabular-nums text-[11px] text-[#8ab8ff]">3×ATR → 0.6×ATR</span>
-            </div>
-            <p class="text-[#9fb0c5] text-[11px]">建仓锁定 1h ATR(14)% 基准，多空对称 10s 巡检自动激活与触线锁利。</p>
-          </div>
-        </div>
-      </section>
-
       <!-- Core Watchlist Tactical Cards (BTC / ETH / ZEC Side-by-Side Cockpit) -->
       <section aria-label="核心标的战术驾驶舱" id="watchlist-cockpit-grid" class="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div class="col-span-full ledger-frame px-4 py-14 text-center text-xs text-[#9fb0c5]">正在同步核心观察池快照…</div>

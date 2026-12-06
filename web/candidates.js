@@ -23,7 +23,6 @@
     renderWatchlistPositionSummary,
     syncCockpitCardPrice,
     applyLiveTickerToCandidate,
-    collectNewlyEnteredResonance,
   } = Render;
 
   const UI_STATE_KEY = 'slq_cockpit_ui_state_v4';
@@ -52,8 +51,6 @@
   let modalVisibleBars = 120;
   let modalNavMode = 'candidate';
   let modalPosIdx = -1;
-  let hasLoadedSnapshotOnce = false;
-  let prevRegimeMap = new Map();
 
   let pollController = null;
   let snapshotController = null;
@@ -109,9 +106,6 @@
   const poolUpdatedEl = document.getElementById('pool-updated-time');
   const cockpitGrid = document.getElementById('watchlist-cockpit-grid');
   const positionsSummaryEl = document.getElementById('watchlist-positions-summary');
-  const tvDrawer = document.getElementById('tv-drawer');
-  const toggleDrawerBtn = document.getElementById('btn-toggle-drawer');
-  const closeDrawerBtn = document.getElementById('btn-close-drawer');
 
   function updateSyncIndicator(level, note) {
     if (syncStatusDot) {
@@ -138,16 +132,6 @@
     if (timerEl.classList && typeof timerEl.classList.toggle === 'function') {
       timerEl.classList.toggle('settle-urgent', mins < 5);
     }
-  }
-
-  function notifyRegimeTransitions(list) {
-    const { currentSet, entered } = collectNewlyEnteredResonance(list, prevRegimeMap, hasLoadedSnapshotOnce);
-    if (entered.length > 0) {
-      showToast(`趋势切换: ${entered.slice(0, 3).join('、')}`);
-    }
-    prevRegimeMap = currentSet;
-    hasLoadedSnapshotOnce = true;
-    return entered;
   }
 
   function renderCockpit() {
@@ -434,7 +418,6 @@
       });
 
       renderCockpit();
-      notifyRegimeTransitions(candidatesState);
       if (pollingActive) versionScheduler.schedule();
       if (candidatesState.length > 0) {
         handedOffToSync = true;
@@ -578,28 +561,6 @@
       if (sym && tvSym) openCandidateChartModal(sym, tvSym, previewBtn, interval);
     });
   }
-
-  function setDrawerOpen(open, { restoreFocus = false } = {}) {
-    if (!tvDrawer) return;
-    const wasOpen = !tvDrawer.classList.contains('hidden');
-    tvDrawer.classList.toggle('hidden', !open);
-    if (toggleDrawerBtn) toggleDrawerBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (!open && wasOpen && restoreFocus) focusSafely(toggleDrawerBtn);
-  }
-
-  if (toggleDrawerBtn && tvDrawer) {
-    toggleDrawerBtn.addEventListener('click', () => setDrawerOpen(tvDrawer.classList.contains('hidden')));
-  }
-  if (closeDrawerBtn && tvDrawer) {
-    closeDrawerBtn.addEventListener('click', () => setDrawerOpen(false, { restoreFocus: true }));
-  }
-
-  document.addEventListener('keydown', (e) => {
-    if (KlineModal && KlineModal.isOpen()) return;
-    if (e.key === 'Escape' && tvDrawer && !tvDrawer.classList.contains('hidden')) {
-      setDrawerOpen(false, { restoreFocus: true });
-    }
-  });
 
   function startPolling() {
     stopPolling();

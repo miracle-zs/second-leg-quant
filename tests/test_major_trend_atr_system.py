@@ -753,6 +753,7 @@ class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
         self.assertIn("watchlist-positions-summary", index_html)
         self.assertNotIn("candidates-table", index_html, "Redundant 50-coin table must be removed from 3-coin cockpit")
         self.assertNotIn("watchlist-summary-bar", index_html, "Redundant 5-button filter strip must be removed")
+        self.assertNotIn("tv-drawer", index_html, "Redundant quick-reference drawer must be removed from cockpit header")
         self.assertIn("ATR 移动保本", account_html)
         self.assertIn("1h 破线止损", account_html)
         self.assertIn("history-attribution-strip", account_html)
@@ -914,9 +915,10 @@ const resMap = new Map([
 ]);
 R.renderCockpitCards(cockpitEl, sample, posMap, drawMap, nowMs, resMap);
 assert.ok(cockpitEl.innerHTML.includes('BTC'));
-assert.ok(cockpitEl.innerHTML.includes('1m↑') && cockpitEl.innerHTML.includes('5m↑'), 'Expected live 1m and 5m trend pills on BTC card');
+assert.ok(cockpitEl.innerHTML.includes('1m↑') && cockpitEl.innerHTML.includes('5m↑') && cockpitEl.innerHTML.includes('1d↑'), 'Expected live 1m/5m and reference 1d trend pills on BTC card');
 assert.ok(cockpitEl.innerHTML.includes('5周期多共振'), 'Expected 5-TF resonance highlight badge on BTC card');
-assert.ok(cockpitEl.innerHTML.includes('+1.8%→+0.4%'));
+assert.ok(cockpitEl.innerHTML.includes('+1.8%→+0.4%'), 'Expected ATR breakeven preview retained on cockpit card');
+assert.ok(!cockpitEl.innerHTML.includes('ADX') && !cockpitEl.innerHTML.includes('资费') && !cockpitEl.innerHTML.includes('cockpit-pos-bar') && !cockpitEl.innerHTML.includes('流畅多头'), 'Noise metrics and legacy regime labels must not clutter slimmed cockpit cards');
 assert.ok(cockpitEl.innerHTML.includes('TV 1h'));
 assert.ok(cockpitEl.innerHTML.includes('15m 下降线'), 'Expected 15m descending TV drawing chip on BTC card');
 assert.ok(cockpitEl.innerHTML.includes('15m 上升线'), 'Expected 15m ascending TV drawing chip on BTC card simultaneously');
