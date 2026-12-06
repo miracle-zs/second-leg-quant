@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import math
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
@@ -46,24 +47,70 @@ def _trendline_is_1h(line: Optional[Mapping[str, Any]]) -> bool:
     return str(line.get("interval") or "").strip().upper() in ("60", "60M", "1H")
 
 
+def _trendline_signature(line: Optional[Mapping[str, Any]]) -> Optional[tuple[Any, ...]]:
+    if not isinstance(line, Mapping):
+        return None
+    return (
+        str(line.get("id") or ""),
+        str(line.get("interval") or "").strip().upper(),
+        round(float(line["p1"]), 8) if line.get("p1") is not None else None,
+        int(line["t1"]) if line.get("t1") is not None else None,
+        round(float(line["p2"]), 8) if line.get("p2") is not None else None,
+        int(line["t2"]) if line.get("t2") is not None else None,
+        line.get("server_update_time"),
+    )
+
+
+def _is_line_on_valid_defense_side(
+    p1: float,
+    t1: int,
+    p2: float,
+    t2: int,
+    *,
+    side: str,
+    eval_ts: int,
+    reference_price: Optional[float],
+    defense_tolerance_pct: float = 0.5,
+) -> bool:
+    """Verify projected trendline price lies on the valid stop-loss side of reference_price."""
+    if reference_price is None or not math.isfinite(reference_price) or reference_price <= 0:
+        return True
+    try:
+        proj = tve.calculate_log_resistance(p1, t1, p2, t2, eval_ts)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(proj) or proj <= 0:
+        return False
+    tol = max(0.0, defense_tolerance_pct) / 100.0
+    if side == "SHORT":
+        return proj >= reference_price * (1.0 - tol)
+    return proj <= reference_price * (1.0 + tol)
+
+
 def select_best_position_trendline(
     lines: Optional[list[dict[str, Any]]],
     current_time: Optional[float] = None,
     *,
     side: str = "LONG",
     prefer_1h: bool = True,
+    reference_price: Optional[float] = None,
+    defense_tolerance_pct: float = 0.5,
 ) -> Optional[dict[str, Any]]:
     """
     从同一币种的多条规范化 TradingView 画线中筛选最适合作为持仓 1h 风控止损线的趋势线：
     1. 优先级：有效 1h 线 (interval 60/1H, 168h内) > 有效 15m 线 (interval 15/15M, 72h内)。
-    2. 同周期方向偏好：
+    2. 几何防守侧校验（传入 reference_price 时）：
+       - SHORT 空单防守线投影价必须在参考价上方（允许 -0.5% 容差），拒绝绑定已大幅破位的过期旧线。
+       - LONG 多单防守线投影价必须在参考价下方（允许 +0.5% 容差）。
+    3. 同周期方向偏好：
        - 1h 线：LONG 优先上行支撑线 (slope >= 0)，SHORT 优先下行压力线 (slope <= 0)。
        - 15m 回退线：LONG 优先下行突破线 (slope <= 0)，SHORT 优先上行跌破线 (slope >= 0)。
-    3. 其次按最近更新时间降序选取。
+    4. 其次按最近更新时间降序选取。
     """
     if not lines:
         return None
     norm_side = normalize_position_side(side)
+    eval_ts = int(current_time) if current_time is not None else int(time.time())
     valid: list[tuple[int, int, int, dict[str, Any]]] = []
     for line in lines:
         if not isinstance(line, Mapping):
@@ -97,6 +144,18 @@ def select_best_position_trendline(
             )
             continue
 
+        if not _is_line_on_valid_defense_side(
+            p1,
+            t1,
+            p2,
+            t2,
+            side=norm_side,
+            eval_ts=eval_ts,
+            reference_price=reference_price,
+            defense_tolerance_pct=defense_tolerance_pct,
+        ):
+            continue
+
         slope_prod = (p2 - p1) * (t2 - t1)
         if is_1h:
             tier = 2 if prefer_1h else 1
@@ -110,6 +169,55 @@ def select_best_position_trendline(
         return None
     valid.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
     return valid[0][3]
+
+
+def reconcile_position_trendline(
+    current_line: Optional[Mapping[str, Any]],
+    lines: Optional[list[dict[str, Any]]],
+    *,
+    side: str,
+    current_time: Optional[float] = None,
+    reference_price: Optional[float] = None,
+) -> tuple[Optional[dict[str, Any]], bool]:
+    """
+    Reconcile a position's bound trendline against latest TradingView drawings:
+    - If unbound: select best valid defense-side line (1h preferred over 15m).
+    - If currently 15m fallback and a valid defense-side 1h line appears: upgrade to 1h.
+    - If the currently bound trendline ID was edited/dragged in TV: adopt its updated coordinates.
+    Returns (next_trendline, changed).
+    """
+    if not lines:
+        return (dict(current_line) if isinstance(current_line, Mapping) else None), False
+
+    best = select_best_position_trendline(
+        lines,
+        current_time=current_time,
+        side=side,
+        prefer_1h=True,
+        reference_price=reference_price,
+    )
+    if not isinstance(current_line, Mapping):
+        return best, best is not None
+
+    if not _trendline_is_1h(current_line) and best is not None and _trendline_is_1h(best):
+        return best, _trendline_signature(current_line) != _trendline_signature(best)
+
+    cur_id = str(current_line.get("id") or "")
+    if cur_id:
+        for ln in lines:
+            if not isinstance(ln, Mapping) or str(ln.get("id") or "") != cur_id:
+                continue
+            ln_dict = dict(ln)
+            if not (
+                tve.is_valid_1h_trendline(ln_dict, current_time=current_time)
+                or tve.is_valid_15m_trendline(ln_dict, current_time=current_time)
+            ):
+                continue
+            if _trendline_signature(current_line) != _trendline_signature(ln_dict):
+                return ln_dict, True
+            break
+
+    return dict(current_line), False
 
 
 def _resolve_atr_metadata(
@@ -191,10 +299,7 @@ def sync_binance_positions(
         (p["symbol"], normalize_position_side(p.get("side"))): p
         for p in pos_store.get_open_positions()
     }
-    need_drawings = any(
-        key not in pre_open_by_key or not _trendline_is_1h(pre_open_by_key[key].get("trendline"))
-        for key in binance_by_key
-    )
+    need_drawings = bool(binance_by_key)
 
     drawings_map: dict[str, list[dict[str, Any]]] = {}
     if need_drawings:
@@ -239,10 +344,14 @@ def sync_binance_positions(
             sym, side = key
             if key not in current_open_by_key:
                 matched_lines = drawings_map.get(sym)
-                matched_trendline = select_best_position_trendline(matched_lines, side=side)
-                atr_meta = atr_meta_by_key.get(key) or {}
-                mark_val = float(b_pos["mark_price"])
                 entry_val = float(b_pos["entry_price"])
+                mark_val = float(b_pos["mark_price"])
+                matched_trendline = select_best_position_trendline(
+                    matched_lines,
+                    side=side,
+                    reference_price=entry_val if entry_val > 0 else mark_val,
+                )
+                atr_meta = atr_meta_by_key.get(key) or {}
                 init_high = max(mark_val, entry_val) if mark_val > 0 else entry_val
                 init_low = min(mark_val, entry_val) if mark_val > 0 else entry_val
                 notes = f"Binance Real-Time Auto-Sync ({side}, Leverage: {b_pos['leverage']}x)"
@@ -320,14 +429,43 @@ def sync_binance_positions(
                 local_p["amount"] = b_pos["amount"]
                 dirty = True
 
-            # Match trendline if missing, OR auto-upgrade a 15m fallback line when a 1h line appears
-            if drawings_map and not _trendline_is_1h(local_p.get("trendline")):
-                matched_trendline = select_best_position_trendline(drawings_map.get(sym), side=side)
-                if matched_trendline is not None and (
-                    not local_p.get("trendline") or _trendline_is_1h(matched_trendline)
-                ):
-                    local_p["trendline"] = matched_trendline
+            # Reconcile trendline: match if missing, upgrade 15m -> 1h, or refresh edited/dragged coordinates
+            if drawings_map:
+                ref_price = float(b_pos["mark_price"]) if float(b_pos["mark_price"]) > 0 else float(local_p["entry_price"])
+                next_tl, tl_changed = reconcile_position_trendline(
+                    local_p.get("trendline"),
+                    drawings_map.get(sym),
+                    side=side,
+                    reference_price=ref_price,
+                )
+                if tl_changed and next_tl is not None:
+                    local_p["trendline"] = next_tl
                     dirty = True
+                    logger.info(
+                        "📐 [币安实盘自动同步] 更新 %s [%s] 绑定防守线: TL#%s (%s)",
+                        sym,
+                        side,
+                        next_tl.get("id"),
+                        tve.get_trendline_interval_label(next_tl),
+                    )
+                    if local_p.get("stop_loss_notified") and ref_price > 0:
+                        if _is_line_on_valid_defense_side(
+                            float(next_tl["p1"]),
+                            int(next_tl["t1"]),
+                            float(next_tl["p2"]),
+                            int(next_tl["t2"]),
+                            side=side,
+                            eval_ts=int(time.time()),
+                            reference_price=ref_price,
+                            defense_tolerance_pct=0.0,
+                        ):
+                            local_p["stop_loss_notified"] = False
+                            local_p.pop("pending_stop_loss_candle", None)
+                            logger.info(
+                                "♻️ [币安实盘自动同步] %s [%s] 趋势线已调整至安全侧，恢复 1h 破线止损巡检",
+                                sym,
+                                side,
+                            )
 
             if local_p.get("leverage") != b_pos["leverage"]:
                 local_p["leverage"] = b_pos["leverage"]

@@ -399,6 +399,87 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(enriched[0]["trailing_activation_pct"], 2.4)
         self.assertEqual(enriched[0]["trailing_lock_pct"], 0.48)
 
+    def test_position_trendline_defense_side_filter_and_drag_refresh(self) -> None:
+        now_t = 1_796_520_000
+        # Old steep descending 15m line projecting far below SHORT entry ($827.56) -> ~$716
+        stale_short_line = {
+            "id": "znL1Da",
+            "interval": "15",
+            "p1": 985.0,
+            "t1": now_t - 97_200,
+            "p2": 840.31,
+            "t2": now_t - 48_600,
+            "server_update_time": now_t - 40_000,
+        }
+        # Updated/dragged same-ID line projecting above SHORT entry (~$856)
+        updated_short_line = {
+            "id": "znL1Da",
+            "interval": "15",
+            "p1": 985.0,
+            "t1": now_t - 97_200,
+            "p2": 868.0,
+            "t2": now_t - 9_000,
+            "server_update_time": now_t - 60,
+        }
+
+        # 1. Must reject stale line far below SHORT entry price
+        rejected = bpc.select_best_position_trendline(
+            [stale_short_line], current_time=now_t, side="SHORT", reference_price=827.56
+        )
+        self.assertIsNone(rejected)
+
+        # 2. Must accept updated line sitting above SHORT entry price
+        accepted = bpc.select_best_position_trendline(
+            [updated_short_line], current_time=now_t, side="SHORT", reference_price=827.56
+        )
+        self.assertIsNotNone(accepted)
+        assert accepted is not None
+        self.assertEqual(accepted["p2"], 868.0)
+
+        # 3. Existing open position with stale coordinates + stop_loss_notified=True
+        #    must adopt dragged coordinates and auto-reset stop_loss_notified when now safe
+        pos_store = tad.PositionStore(self.db_path)
+        pos_store.add_position("ZECUSDT", 827.56, amount=6.045, side="SHORT", trendline=stale_short_line)
+        with pos_store.transaction():
+            pos_store.get_open_positions()[0]["stop_loss_notified"] = True
+            pos_store.save()
+
+        client = MagicMock(spec=bc.BinanceFuturesClient)
+        client.is_configured.return_value = True
+        client.get_active_positions.return_value = [
+            {
+                "symbol": "ZECUSDT",
+                "side": "SHORT",
+                "amount": 6.045,
+                "signed_amount": -6.045,
+                "entry_price": 827.56,
+                "mark_price": 824.60,
+                "unrealized_pnl": 17.89,
+                "leverage": 20,
+                "position_side": "SHORT",
+            }
+        ]
+        with patch.object(bpc.time, "time", return_value=now_t):
+            bpc.sync_binance_positions(
+                client,
+                pos_store,
+                load_drawings=lambda _lid: {"ZECUSDT": [updated_short_line]},
+                atr_fetcher=lambda _sym: (38.9, 4.7),
+            )
+        synced_pos = pos_store.get_open_positions()[0]
+        self.assertEqual(synced_pos["trendline"]["p2"], 868.0)
+        self.assertFalse(synced_pos["stop_loss_notified"])
+
+        # 4. Feature 3 stop loss with candle close $824.60 against refreshed ~$856 line must NOT alert
+        bucket_1h = (now_t // 3600) * 3600
+        candle_1h = {"open_time": bucket_1h - 3600, "close_time": bucket_1h - 1, "close": 824.60}
+        with patch.object(arc, "get_closed_15m_candle", return_value=candle_1h), patch.object(
+            tve, "get_layout_drawings", return_value={"ZECUSDT": [updated_short_line]}
+        ), patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            alerts = arc.check_feature_3_stop_loss(self.notifier, pos_store, current_bucket=bucket_1h)
+        self.assertEqual(alerts, [])
+        mock_send.assert_not_called()
+
 
 class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
     def test_drawdown_never_exceeds_100pct_after_deposit_and_loss(self) -> None:
@@ -741,10 +822,13 @@ assert.ok(attrHtml.includes('LONG') && attrHtml.includes('SHORT'));
 assert.ok(attrHtml.includes('BTC') && attrHtml.includes('ZEC'), 'Core watchlist symbols BTC & ZEC must be prioritized before old altcoins');
 assert.ok(attrHtml.indexOf('ZEC') < attrHtml.indexOf('ACE'), 'ZEC must appear before ACE in attribution chips');
 
-// Test core-coin filter toggle
+// Test core-coin filter toggle scopes both rows AND attribution strip
 getEl('btn-history-watchlist-only').setAttribute('aria-pressed', 'true');
 T.renderHistoryTable(accountData, { column: 'closed_ts', asc: false }, 1, { getEl });
 assert.strictEqual(T.getLastHistoryPageRows().length, 2, 'Core-coin filter should isolate BTC & ZEC trades');
+const coreAttrHtml = getEl('history-attribution-strip').innerHTML;
+assert.ok(coreAttrHtml.includes('核心币归因') && coreAttrHtml.includes('BTC') && coreAttrHtml.includes('ZEC'), 'Core attribution strip should show core coins');
+assert.ok(!coreAttrHtml.includes('ACE'), 'Core attribution strip must exclude non-watchlist altcoins when toggle is on');
 getEl('btn-history-watchlist-only').setAttribute('aria-pressed', 'false');
 console.log('NODE_VM_OK');
 """

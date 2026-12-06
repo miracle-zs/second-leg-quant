@@ -760,11 +760,7 @@ def check_feature_3_stop_loss(
     drawings_map: dict[str, Any] = {}
     candles_by_symbol: dict[str, dict[str, Any]] = {}
     if not retry_only:
-        needs_tv = any(
-            p.get("pending_stop_loss_candle") is None
-            and (not p.get("trendline") or get_trendline_interval_label(p["trendline"]) != "1h")
-            for p in eligible
-        )
+        needs_tv = any(p.get("pending_stop_loss_candle") is None for p in eligible)
         if needs_tv:
             try:
                 drawings_map = tve.get_layout_drawings(layout_id, cache_ttl_sec=60.0)
@@ -818,15 +814,19 @@ def check_feature_3_stop_loss(
             raise ValueError(f"持仓 {sym} [{side}] amount={pos['amount']!r} 非法")
 
         line = pos.get("trendline")
-        if drawings_map and (not line or get_trendline_interval_label(line) != "1h"):
+        if drawings_map:
             matched = drawings_map.get(sym_clean)
             if matched:
-                upgraded = bpc.select_best_position_trendline(
-                    matched, current_time=candle_open_time, side=side, prefer_1h=True
+                reconciled, tl_changed = bpc.reconcile_position_trendline(
+                    line,
+                    matched,
+                    side=side,
+                    current_time=candle_open_time,
+                    reference_price=entry_price if entry_price > 0 else close_price,
                 )
-                if upgraded and (not line or get_trendline_interval_label(upgraded) == "1h"):
-                    line = upgraded
-                    matched_trendlines[pos_key] = upgraded
+                if tl_changed and reconciled is not None:
+                    line = reconciled
+                    matched_trendlines[pos_key] = reconciled
 
         if not line:
             continue
@@ -896,9 +896,8 @@ def check_feature_3_stop_loss(
             for pos in pos_store.get_open_positions():
                 p_key = (pos["symbol"], normalize_position_side(pos.get("side")))
                 if p_key in matched_trendlines:
-                    if not pos.get("trendline") or get_trendline_interval_label(pos["trendline"]) != "1h":
-                        pos["trendline"] = matched_trendlines[p_key]
-                        dirty = True
+                    pos["trendline"] = matched_trendlines[p_key]
+                    dirty = True
                 if p_key in triggered_candles and not pos.get("stop_loss_notified", False):
                     if "pending_stop_loss_candle" not in pos:
                         pos["pending_stop_loss_candle"] = triggered_candles[p_key]

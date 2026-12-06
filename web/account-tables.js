@@ -744,15 +744,25 @@
       updateSortIndicators();
     }
 
+    const watchlistBtn = typeof getEl === 'function' ? getEl('btn-history-watchlist-only') : global.document.getElementById('btn-history-watchlist-only');
+    const watchlistOnly = Boolean(
+      watchlistBtn && typeof watchlistBtn.getAttribute === 'function' && watchlistBtn.getAttribute('aria-pressed') === 'true'
+    );
+    const coreSyms = getCoreWatchlistSymbols();
+    const coreSymSet = new Set(coreSyms);
+
     const attrStrip = typeof getEl === 'function' ? getEl('history-attribution-strip') : global.document.getElementById('history-attribution-strip');
     if (attrStrip) {
-      if (!fullHistory.length) {
+      const attrSource = watchlistOnly
+        ? fullHistory.filter((item) => coreSymSet.has(String(item.symbol || '').trim().toUpperCase()))
+        : fullHistory;
+      if (!attrSource.length) {
         attrStrip.hidden = true;
       } else {
         const bySide = { LONG: { n: 0, w: 0, pnl: 0 }, SHORT: { n: 0, w: 0, pnl: 0 } };
         const bySym = new Map();
-        for (let i = 0; i < fullHistory.length; i += 1) {
-          const item = fullHistory[i];
+        for (let i = 0; i < attrSource.length; i += 1) {
+          const item = attrSource[i];
           const s = String(item.side || '').toUpperCase();
           const symKey = String(item.symbol || '').replace(/USDT$/, '');
           const pnl = isFiniteNumber(item.net_pnl) ? Number(item.net_pnl) : 0;
@@ -790,7 +800,7 @@
         const chips = [];
         if (bySide.LONG.n > 0) chips.push(renderChip('LONG', bySide.LONG, 'side', 'LONG'));
         if (bySide.SHORT.n > 0) chips.push(renderChip('SHORT', bySide.SHORT, 'side', 'SHORT'));
-        const coreBases = getCoreWatchlistSymbols().map((s) => s.replace(/USDT$/, ''));
+        const coreBases = coreSyms.map((s) => s.replace(/USDT$/, ''));
         const coreBaseSet = new Set(coreBases);
         const orderedSyms = [];
         coreBases.forEach((base) => {
@@ -804,8 +814,9 @@
           .slice(0, 5)
           .forEach(([symKey, stats]) => chips.push(renderChip(symKey, stats, 'symbol', symKey)));
         attrStrip.hidden = chips.length === 0;
+        const attrLabel = watchlistOnly ? '核心币归因' : '绩效归因';
         if (chips.length > 0 && (Object.prototype.hasOwnProperty.call(attrStrip, 'innerHTML') || 'innerHTML' in attrStrip)) {
-          setIfChanged(attrStrip, 'innerHTML', '<span class="font-sans text-[#7f91a8]">绩效归因</span>' + chips.join(''));
+          setIfChanged(attrStrip, 'innerHTML', '<span class="font-sans text-[#7f91a8]">' + attrLabel + '</span>' + chips.join(''));
         }
       }
     }
@@ -816,6 +827,7 @@
       const sideSelect = typeof getEl === 'function' ? getEl('history-side-filter') : global.document.getElementById('history-side-filter');
       const outcomeSelect = typeof getEl === 'function' ? getEl('history-outcome-filter') : global.document.getElementById('history-outcome-filter');
       const hasActiveFilter = Boolean(
+        watchlistOnly ||
         (searchInput && String(searchInput.value || '').trim()) ||
         (sideSelect && sideSelect.value) ||
         (outcomeSelect && outcomeSelect.value)

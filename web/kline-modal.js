@@ -1367,6 +1367,29 @@
         if (e.cancelable) e.preventDefault();
         updateModalHoverAtClientX(e.touches[0].clientX);
       }, { passive: false });
+      const BAR_LEVELS = [60, 120, 168];
+      let wheelCooldownUntil = 0;
+      modalNativeView.addEventListener('wheel', (e) => {
+        if (!chartModal || !chartModal.open || modalActiveEngine !== 'native' || !modalCandles.length) return;
+        if (Math.abs(e.deltaY) < 4) return;
+        e.preventDefault();
+        const now = Date.now();
+        if (now < wheelCooldownUntil) return;
+        const curIdx = BAR_LEVELS.indexOf(modalVisibleBars);
+        const step = e.deltaY > 0 ? 1 : -1;
+        const nextIdx = Math.max(0, Math.min(BAR_LEVELS.length - 1, (curIdx === -1 ? 1 : curIdx) + step));
+        const nextBars = BAR_LEVELS[nextIdx];
+        if (nextBars === modalVisibleBars) return;
+        wheelCooldownUntil = now + 140;
+        modalVisibleBars = nextBars;
+        modalHoverIndex = -1;
+        updateModalBarsUi();
+        if (typeof onVisibleBarsChange === 'function') {
+          onVisibleBarsChange(nextBars);
+        }
+        updateCanvasAriaLabel(Math.min(modalVisibleBars, modalCandles.length));
+        renderModalChart();
+      }, { passive: false });
       modalNativeView.addEventListener('touchend', clearModalHover, { passive: true });
       modalNativeView.addEventListener('touchcancel', clearModalHover, { passive: true });
     }

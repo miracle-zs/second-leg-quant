@@ -45,6 +45,8 @@
         if (k === 'tradingview_layout_id' || k === 'chinese_tv_map') continue;
         if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
           snapshot[k] = v;
+        } else if (Array.isArray(v) && v.every((item) => typeof item === 'string')) {
+          snapshot[k] = Object.freeze(v.map((item) => item.trim()).filter(Boolean));
         }
       }
     }
