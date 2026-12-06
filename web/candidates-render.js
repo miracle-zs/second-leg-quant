@@ -366,7 +366,7 @@
       const tl15Html = buildDrawingGroupHtml(lines15m, '15m', c.price, safeSym, safeTvSym, tsNow);
       const tl1hHtml = buildDrawingGroupHtml(lines1h, '1h', c.price, safeSym, safeTvSym, tsNow);
 
-      return `<article class="cockpit-card ledger-frame ${cardAccent} p-4 flex flex-col justify-between gap-3" data-cockpit-sym="${safeSym}">
+      return `<article class="cockpit-card ledger-frame ${cardAccent} p-4 flex flex-col gap-3" data-cockpit-sym="${safeSym}">
         <div class="flex items-start justify-between gap-2">
           <div class="flex items-center gap-2 min-w-0 flex-wrap">
             <button type="button" class="btn-preview-kline text-left hover:opacity-85 transition-opacity" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="15m">
@@ -391,7 +391,7 @@
           </div>
         </div>
 
-        <div class="flex items-center justify-between gap-2 flex-wrap pt-2.5 border-t border-[#1c2532]">
+        <div class="mt-auto flex items-center justify-between gap-2 flex-wrap pt-2.5 border-t border-[#1c2532]">
           <div class="flex items-center gap-1.5 flex-wrap">
             ${tl15Html}
             ${tl1hHtml}

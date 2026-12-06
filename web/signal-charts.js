@@ -12,6 +12,23 @@
 
   const activeCharts = new Map();
 
+  function formatCompactAxisPrice(val) {
+    if (!Number.isFinite(val)) return '--';
+    const abs = Math.abs(val);
+    if (abs >= 1000) return '$' + Math.round(val).toLocaleString('en-US');
+    if (abs >= 10) return '$' + Number(val.toFixed(1));
+    return '$' + formatCryptoPrice(val);
+  }
+
+  function formatRelativeAge(tsMs, nowMs) {
+    if (!Number.isFinite(tsMs) || !Number.isFinite(nowMs)) return '';
+    const diffSec = Math.max(0, Math.floor((nowMs - tsMs) / 1000));
+    if (diffSec < 60) return '刚刚';
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m前`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h前`;
+    return `${Math.floor(diffSec / 86400)}d前`;
+  }
+
   function analyzeSignalTrend(signals) {
     const list = Array.isArray(signals) ? signals : [];
     const longSeries = [];
@@ -44,32 +61,43 @@
     }
 
     const lastLong = longSeries.length > 0 ? longSeries[longSeries.length - 1] : null;
-    const prevLong = longSeries.length > 1 ? longSeries[longSeries.length - 2] : null;
     const lastShort = shortSeries.length > 0 ? shortSeries[shortSeries.length - 1] : null;
-    const prevShort = shortSeries.length > 1 ? shortSeries[shortSeries.length - 2] : null;
 
     let badgeText = '';
     let badgeCls = '';
     let latestDir = null;
+    let latestTsMs = null;
     if (lastLong && lastShort) {
-      latestDir = lastLong.x >= lastShort.x ? 'LONG' : 'SHORT';
+      if (lastLong.x >= lastShort.x) {
+        latestDir = 'LONG';
+        latestTsMs = lastLong.x;
+      } else {
+        latestDir = 'SHORT';
+        latestTsMs = lastShort.x;
+      }
     } else if (lastLong) {
       latestDir = 'LONG';
+      latestTsMs = lastLong.x;
     } else if (lastShort) {
       latestDir = 'SHORT';
+      latestTsMs = lastShort.x;
     }
 
-    if (latestDir === 'LONG' && prevLong && lastLong) {
-      if (lastLong.y > prevLong.y) {
-        badgeText = '做多抬高 ↑';
+    if (latestDir === 'LONG' && longSeries.length >= 2 && lastLong) {
+      const recentPrev = longSeries.slice(Math.max(0, longSeries.length - 5), longSeries.length - 1);
+      const recentMax = Math.max(...recentPrev.map((p) => p.y));
+      if (lastLong.y > recentMax) {
+        badgeText = '做多新高 ↑';
         badgeCls = 'bg-[#22c58b]/15 text-[#38d99f] border-[#22c58b]/35';
       } else {
         badgeText = '做多钝化';
         badgeCls = 'bg-[#f0b429]/15 text-[#f5c451] border-[#f0b429]/35';
       }
-    } else if (latestDir === 'SHORT' && prevShort && lastShort) {
-      if (lastShort.y < prevShort.y) {
-        badgeText = '做空走低 ↓';
+    } else if (latestDir === 'SHORT' && shortSeries.length >= 2 && lastShort) {
+      const recentPrev = shortSeries.slice(Math.max(0, shortSeries.length - 5), shortSeries.length - 1);
+      const recentMin = Math.min(...recentPrev.map((p) => p.y));
+      if (lastShort.y < recentMin) {
+        badgeText = '做空新低 ↓';
         badgeCls = 'bg-[#f25565]/15 text-[#f8717e] border-[#f25565]/35';
       } else {
         badgeText = '做空钝化';
@@ -82,6 +110,8 @@
       shortSeries,
       longCount: longSeries.length,
       shortCount: shortSeries.length,
+      latestDir,
+      latestTsMs,
       badgeText,
       badgeCls,
     };
@@ -106,13 +136,22 @@
       return;
     }
 
-    const { sideFilter = 'ALL', hours = 48 } = opts || {};
+    const {
+      sideFilter = 'ALL',
+      hours = 48,
+      pricesBySym = null,
+      nowMs = Date.now(),
+    } = opts || {};
+    const windowMs = Math.max(1, Number(hours) || 48) * 3600 * 1000;
+    const axisMaxX = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const axisMinX = axisMaxX - windowMs;
     const showLong = sideFilter === 'ALL' || sideFilter === 'LONG';
     const showShort = sideFilter === 'ALL' || sideFilter === 'SHORT';
 
     const summaries = symList.map((sym) => {
       const raw = signalsBySym && typeof signalsBySym.get === 'function' ? signalsBySym.get(sym) : [];
-      return { sym, analysis: analyzeSignalTrend(raw) };
+      const curPrice = pricesBySym && typeof pricesBySym.get === 'function' ? pricesBySym.get(sym) : null;
+      return { sym, analysis: analyzeSignalTrend(raw), curPrice };
     });
 
     container.innerHTML = summaries.map(({ sym, analysis }) => {
@@ -121,6 +160,11 @@
       const hasData = (showLong && analysis.longCount > 0) || (showShort && analysis.shortCount > 0);
       const badgeHtml = analysis.badgeText
         ? `<span class="px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono font-semibold ${analysis.badgeCls}">${escapeHtml(analysis.badgeText)}</span>`
+        : '';
+      const ageText = analysis.latestTsMs ? formatRelativeAge(analysis.latestTsMs, axisMaxX) : '';
+      const isFresh = analysis.latestTsMs !== null && (axisMaxX - analysis.latestTsMs) <= 30 * 60 * 1000;
+      const ageHtml = ageText
+        ? `<span class="text-[10px] font-mono tabular-nums ${isFresh ? 'text-[#f1f5f9]' : 'text-[#7f91a8]'}" title="最近一次信号触发距今">${escapeHtml(ageText)}</span>`
         : '';
       const countHtml = `<span class="text-[11px] font-mono tabular-nums text-[#9fb0c5]"><span class="text-[#38d99f]">多 ${analysis.longCount}</span> <span class="text-[#324055]">·</span> <span class="text-[#f8717e]">空 ${analysis.shortCount}</span></span>`;
       const bodyHtml = hasData
@@ -132,6 +176,7 @@
           <div class="flex items-center gap-2 min-w-0">
             <span class="text-xs font-bold font-mono text-[#f1f5f9]">${base}</span>
             ${badgeHtml}
+            ${ageHtml}
           </div>
           ${countHtml}
         </div>
@@ -142,7 +187,7 @@
     const ChartCtor = global.Chart;
     if (typeof ChartCtor !== 'function') return;
 
-    summaries.forEach(({ sym, analysis }) => {
+    summaries.forEach(({ sym, analysis, curPrice }) => {
       const hasData = (showLong && analysis.longCount > 0) || (showShort && analysis.shortCount > 0);
       if (!hasData) return;
       const canvas = container.querySelector(`canvas[data-signal-chart-sym="${sym}"]`);
@@ -185,14 +230,43 @@
         });
       }
 
-      const allPts = datasets.flatMap((ds) => ds.data);
-      const minX = Math.min(...allPts.map((p) => p.x));
-      const maxX = Math.max(...allPts.map((p) => p.x));
-      const xPad = maxX > minX ? Math.round((maxX - minX) * 0.06) : 1800000;
+      const validPrice = isFiniteNum(curPrice) && Number(curPrice) > 0 ? Number(curPrice) : null;
+      const allY = datasets.flatMap((ds) => ds.data.map((p) => p.y));
+      if (validPrice !== null) allY.push(validPrice);
+      const minY = Math.min(...allY);
+      const maxY = Math.max(...allY);
+      const yPad = maxY > minY ? (maxY - minY) * 0.12 : Math.max(minY * 0.02, 1e-6);
+
+      const livePricePlugin = {
+        id: 'livePriceLine',
+        afterDatasetsDraw(chartInstance) {
+          if (validPrice === null) return;
+          const { ctx: c, chartArea, scales } = chartInstance;
+          if (!chartArea || !scales || !scales.y) return;
+          const yPos = scales.y.getPixelForValue(validPrice);
+          if (!Number.isFinite(yPos) || yPos < chartArea.top - 2 || yPos > chartArea.bottom + 2) return;
+          c.save();
+          c.setLineDash([4, 4]);
+          c.strokeStyle = 'rgba(138, 184, 255, 0.65)';
+          c.lineWidth = 1.2;
+          c.beginPath();
+          c.moveTo(chartArea.left, yPos);
+          c.lineTo(chartArea.right, yPos);
+          c.stroke();
+          c.setLineDash([]);
+          c.fillStyle = '#8ab8ff';
+          c.font = 'bold 10px "JetBrains Mono", monospace';
+          c.textAlign = 'left';
+          const labelY = yPos - 4 < chartArea.top + 10 ? yPos + 11 : yPos - 4;
+          c.fillText(`现价 ${formatCompactAxisPrice(validPrice)}`, chartArea.left + 4, labelY);
+          c.restore();
+        },
+      };
 
       const chart = new ChartCtor(canvas.getContext('2d'), {
         type: 'line',
         data: { datasets },
+        plugins: [livePricePlugin],
         options: {
           responsive: true,
           maintainAspectRatio: false,
@@ -221,7 +295,7 @@
                   const lines = [`${isLong ? '▲ 做多' : '▼ 做空'} (${kind}): $${formatCryptoPrice(pt.y)}`];
                   if (isFiniteNum(pt.deltaPct)) {
                     const cont = isLong ? pt.deltaPct > 0 : pt.deltaPct < 0;
-                    lines.push(`较上次${isLong ? '做多' : '做空'}: ${formatSignedPct(pt.deltaPct, 2)} (${cont ? '趋势延续' : '动能钝化'})`);
+                    lines.push(`较上次${isLong ? '做多' : '做空'}: ${formatSignedPct(pt.deltaPct, 2)} (${cont ? '延续' : '钝化'})`);
                   }
                   return lines;
                 },
@@ -231,26 +305,32 @@
           scales: {
             x: {
               type: 'linear',
-              min: minX - xPad,
-              max: maxX + xPad,
+              min: axisMinX,
+              max: axisMaxX,
               grid: { color: '#18202c' },
               border: { color: '#222b38' },
               ticks: {
                 color: '#7f91a8',
                 maxTicksLimit: 4,
                 font: { family: '"JetBrains Mono", monospace', size: 10 },
-                callback: (val) => formatBeijingTime(Number(val), { format: 'mdhm' }),
+                callback: (val) => {
+                  const num = Number(val);
+                  if (Math.abs(axisMaxX - num) < 120000) return '现在';
+                  return formatBeijingTime(num, { format: 'mdhm' });
+                },
               },
             },
             y: {
               position: 'right',
+              suggestedMin: Math.max(0, minY - yPad),
+              suggestedMax: maxY + yPad,
               grid: { color: '#18202c' },
               border: { color: '#222b38' },
               ticks: {
                 color: '#9fb0c5',
                 maxTicksLimit: 5,
                 font: { family: '"JetBrains Mono", monospace', size: 10 },
-                callback: (val) => '$' + formatCryptoPrice(Number(val)),
+                callback: (val) => formatCompactAxisPrice(Number(val)),
               },
             },
           },
@@ -262,6 +342,8 @@
 
   global.SecondLegSignalCharts = Object.freeze({
     analyzeSignalTrend,
+    formatCompactAxisPrice,
+    formatRelativeAge,
     renderSignalSeriesGrid,
     destroyAllCharts,
   });

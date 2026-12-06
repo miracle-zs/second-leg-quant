@@ -1198,7 +1198,7 @@ assert.strictEqual(mappedBars.get(2)[0].direction, 'SHORT');
 
 const SC = sandbox.SecondLegSignalCharts;
 const longTrend = SC.analyzeSignalTrend(mockSigs.slice(0, 2));
-assert.strictEqual(longTrend.badgeText, '做多抬高 ↑');
+assert.strictEqual(longTrend.badgeText, '做多新高 ↑');
 assert.strictEqual(longTrend.longCount, 2);
 assert.ok(longTrend.longSeries[1].deltaPct > 1.3);
 
@@ -1206,12 +1206,27 @@ const shortTrend = SC.analyzeSignalTrend([
   { symbol: 'ZECUSDT', direction: 'SHORT', signal_type: 'FIVE_TF_RESONANCE', price: 850, timestamp: 1796540500 },
   { symbol: 'ZECUSDT', direction: 'SHORT', signal_type: 'FIVE_TF_RESONANCE', price: 820, timestamp: 1796542300 },
 ]);
-assert.strictEqual(shortTrend.badgeText, '做空走低 ↓');
+assert.strictEqual(shortTrend.badgeText, '做空新低 ↓');
 assert.strictEqual(shortTrend.shortCount, 2);
 
+// Bounce sequence (1270 -> 1315 -> 1310) must NOT falsely claim 做空新低 ↓
+const shortBounce = SC.analyzeSignalTrend([
+  { symbol: 'ETHUSDT', direction: 'SHORT', signal_type: 'FIVE_TF_RESONANCE', price: 1270, timestamp: 1796540000 },
+  { symbol: 'ETHUSDT', direction: 'SHORT', signal_type: 'FIVE_TF_RESONANCE', price: 1315, timestamp: 1796541000 },
+  { symbol: 'ETHUSDT', direction: 'SHORT', signal_type: 'FIVE_TF_RESONANCE', price: 1310, timestamp: 1796542000 },
+]);
+assert.strictEqual(shortBounce.badgeText, '做空钝化');
+assert.strictEqual(SC.formatCompactAxisPrice(55000), '$55,000');
+assert.strictEqual(SC.formatRelativeAge(1796540000000, 1796540000000 + 12 * 3600 * 1000), '12h前');
+
 const sigGridEl = makeEl();
-SC.renderSignalSeriesGrid(sigGridEl, ['BTCUSDT', 'ZECUSDT'], new Map([['BTCUSDT', mockSigs.slice(0, 2)], ['ZECUSDT', []]]), { sideFilter: 'ALL', hours: 48 });
-assert.ok(sigGridEl.innerHTML.includes('做多抬高 ↑') && sigGridEl.innerHTML.includes('近 48h 暂无信号'), 'Expected signal series cards & empty state');
+SC.renderSignalSeriesGrid(
+  sigGridEl,
+  ['BTCUSDT', 'ZECUSDT'],
+  new Map([['BTCUSDT', mockSigs.slice(0, 2)], ['ZECUSDT', []]]),
+  { sideFilter: 'ALL', hours: 48, nowMs: 1796541500000 + 180000 }
+);
+assert.ok(sigGridEl.innerHTML.includes('做多新高 ↑') && sigGridEl.innerHTML.includes('3m前') && sigGridEl.innerHTML.includes('近 48h 暂无信号'), 'Expected signal series cards, age tag & empty state');
 
 // 3. Test account-tables.js bidirectional SHORT monitoring, missing-ATR transparency, 1h chart chip & clickable attribution
 const T = sandbox.SecondLegAccountTables;

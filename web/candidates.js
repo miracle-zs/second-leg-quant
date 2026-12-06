@@ -155,9 +155,17 @@
     const symbols = candidatesState.length > 0
       ? candidatesState.map((c) => c.symbol)
       : Array.from(signalsBySym.keys());
+    const pricesBySym = new Map();
+    candidatesState.forEach((c) => {
+      if (c && typeof c.symbol === 'string' && isFiniteNum(c.price) && Number(c.price) > 0) {
+        pricesBySym.set(c.symbol, Number(c.price));
+      }
+    });
     SignalCharts.renderSignalSeriesGrid(signalSeriesGrid, symbols, signalsBySym, {
       sideFilter: signalSideFilter,
       hours: signalHoursWindow,
+      pricesBySym,
+      nowMs: Date.now(),
     });
   }
 
@@ -388,6 +396,7 @@
       lastSyncActivityAt = nowMs;
       const syncedStr = formatBeijingTime(lastSyncActivityAt, { format: 'time' });
       updateSyncIndicator('ok', `币安 60s 自动同步 · 最新行情 ${syncedStr}`);
+      renderSignalSeries();
       syncOverlaysForCockpit();
       if (manual) showToast(`已刷新行情 (${candidatesState.length} 标的)`);
     } catch (e) {
