@@ -69,88 +69,237 @@
         </div>
       </section>
 
-      <!-- Clean Two-Panel Entry & Risk Diagrams -->
-      <section aria-label="入场与风控图解" class="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-        <!-- Panel 1: Entry -->
-        <div class="ledger-frame overflow-hidden flex flex-col">
-          <div class="flex items-center justify-between gap-2 px-4 py-2.5 bg-[#121822] border-b border-[#222b38]">
-            <h2 class="text-xs font-semibold text-[#f1f5f9]">① 怎么开单（以做多为例，空单镜像）</h2>
-            <span class="text-[11px] font-mono text-[#38d99f]">2 选 1 告警触发</span>
-          </div>
-          <div class="bg-[#0b0e13] px-3 py-2">
-            <svg viewBox="0 0 460 190" class="w-full h-auto block font-sans" role="img" aria-label="15m趋势线实体突破或五周期同向共振入场示意图">
-              <!-- Subtle grid -->
-              <g stroke="#18202c" stroke-width="1">
-                <line x1="16" y1="42" x2="444" y2="42"/>
-                <line x1="16" y1="96" x2="444" y2="96"/>
-                <line x1="16" y1="150" x2="444" y2="150"/>
-              </g>
-
-              <!-- Price path before entry -->
-              <polyline points="24,154 90,78 148,134 206,96 254,136 290,116" fill="none" stroke="#9fb0c5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-              <!-- Price path after entry -->
-              <polyline points="290,116 318,86 368,68 428,36" fill="none" stroke="#22c58b" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-
-              <!-- 15m descending trendline -->
-              <line x1="80" y1="74" x2="334" y2="118" stroke="#f0b429" stroke-width="1.8" stroke-dasharray="5 3"/>
-              <text x="150" y="64" fill="#f5c451" font-size="11" font-weight="600"><tspan class="font-mono">15m</tspan> 下降线（空单画上升线）</text>
-
-              <!-- Entry dot -->
-              <circle cx="318" cy="86" r="7" fill="#22c58b" fill-opacity="0.22"/>
-              <circle cx="318" cy="86" r="3.5" fill="#22c58b"/>
-              <line x1="318" y1="95" x2="318" y2="156" stroke="#22c58b" stroke-width="1" stroke-dasharray="2 2"/>
-              <text x="318" y="172" text-anchor="middle" fill="#38d99f" font-size="11" font-weight="600">开仓点：实体收盘破线 / 五周期共振</text>
-            </svg>
-          </div>
-          <div class="px-4 py-2.5 bg-[#0e131b] border-t border-[#1c2532] flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#9fb0c5]">
-            <span><span class="font-mono text-[#38d99f] font-semibold">信号 A</span> 五周期 <span class="font-mono text-[#f1f5f9]">4h/1h/15m/5m/1m</span> 全同向</span>
-            <span><span class="font-mono text-[#f5c451] font-semibold">信号 B</span> <span class="font-mono text-[#f1f5f9]">15m</span> 收盘突破 / 跌破趋势线</span>
-          </div>
+      <!-- Four Entry Signal Diagrams -->
+      <section aria-label="四种开单信号图解" class="space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-xs font-semibold text-[#f1f5f9]">① 四种开单信号（满足任一即推送入场告警）</h2>
+          <span class="text-[11px] font-mono text-[#9fb0c5]">五周期共振 ×2 · 15m 趋势线 ×2</span>
         </div>
 
-        <!-- Panel 2: Risk Management -->
-        <div class="ledger-frame overflow-hidden flex flex-col">
-          <div class="flex items-center justify-between gap-2 px-4 py-2.5 bg-[#121822] border-b border-[#222b38]">
-            <h2 class="text-xs font-semibold text-[#f1f5f9]">② 怎么风控（以开仓价为基准）</h2>
-            <span class="text-[11px] font-mono text-[#8ab8ff]">15m 警戒 · 1h 强离场 · 10s 保本</span>
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+          <!-- Entry 1: 5-TF Bullish Resonance -->
+          <article class="ledger-frame overflow-hidden flex flex-col">
+            <div class="flex items-center justify-between gap-2 px-3.5 py-2 bg-[#121822] border-b border-[#222b38]">
+              <h3 class="text-xs font-semibold text-[#38d99f]">做多 ① · 五周期多头共振</h3>
+              <span class="text-[10px] font-mono text-[#7f91a8]">每 1m</span>
+            </div>
+            <div class="bg-[#0b0e13] px-2.5 py-2 flex-1">
+              <svg viewBox="0 0 280 156" class="w-full h-auto block font-sans" role="img" aria-label="4h/1h/15m/5m/1m五周期EMA5上穿EMA10全多共振做多信号图">
+                <!-- 5 green resonance pills -->
+                <g font-size="9.5" font-weight="600" class="font-mono">
+                  <rect x="10" y="10" width="46" height="20" rx="3" fill="#22c58b" fill-opacity="0.16" stroke="#22c58b" stroke-opacity="0.5"/>
+                  <text x="33" y="23.5" text-anchor="middle" fill="#38d99f">4h ↑</text>
+                  <rect x="63" y="10" width="46" height="20" rx="3" fill="#22c58b" fill-opacity="0.16" stroke="#22c58b" stroke-opacity="0.5"/>
+                  <text x="86" y="23.5" text-anchor="middle" fill="#38d99f">1h ↑</text>
+                  <rect x="116" y="10" width="48" height="20" rx="3" fill="#22c58b" fill-opacity="0.16" stroke="#22c58b" stroke-opacity="0.5"/>
+                  <text x="140" y="23.5" text-anchor="middle" fill="#38d99f">15m ↑</text>
+                  <rect x="171" y="10" width="46" height="20" rx="3" fill="#22c58b" fill-opacity="0.16" stroke="#22c58b" stroke-opacity="0.5"/>
+                  <text x="194" y="23.5" text-anchor="middle" fill="#38d99f">5m ↑</text>
+                  <rect x="224" y="10" width="46" height="20" rx="3" fill="#22c58b" fill-opacity="0.28" stroke="#38d99f" stroke-width="1.2"/>
+                  <text x="247" y="23.5" text-anchor="middle" fill="#38d99f">1m ↑</text>
+                </g>
+
+                <!-- Subtle baseline grid -->
+                <line x1="12" y1="68" x2="268" y2="68" stroke="#18202c" stroke-width="1"/>
+                <line x1="12" y1="112" x2="268" y2="112" stroke="#18202c" stroke-width="1"/>
+
+                <!-- EMA10 (blue) & EMA5 (amber) golden cross upward -->
+                <polyline points="16,120 72,114 130,104 186,88 262,62" fill="none" stroke="#60a5fa" stroke-width="1.6"/>
+                <polyline points="16,126 72,116 130,96 186,74 262,46" fill="none" stroke="#f0b429" stroke-width="1.8"/>
+                <text x="262" y="42" text-anchor="end" fill="#f5c451" font-size="9.5" class="font-mono">EMA5</text>
+                <text x="262" y="74" text-anchor="end" fill="#8ab8ff" font-size="9.5" class="font-mono">EMA10</text>
+
+                <!-- Trigger point -->
+                <polygon points="154,104 148,115 160,115" fill="#22c58b"/>
+                <text x="154" y="132" text-anchor="middle" fill="#38d99f" font-size="10.5" font-weight="600">▲ 全多齐亮 · 开多</text>
+                <text x="154" y="147" text-anchor="middle" fill="#7f91a8" font-size="9.5">5 周期收盘均为 BULL (不含 1d)</text>
+              </svg>
+            </div>
+          </article>
+
+          <!-- Entry 2: 5-TF Bearish Resonance -->
+          <article class="ledger-frame overflow-hidden flex flex-col">
+            <div class="flex items-center justify-between gap-2 px-3.5 py-2 bg-[#121822] border-b border-[#222b38]">
+              <h3 class="text-xs font-semibold text-[#f8717e]">做空 ① · 五周期空头共振</h3>
+              <span class="text-[10px] font-mono text-[#7f91a8]">每 1m</span>
+            </div>
+            <div class="bg-[#0b0e13] px-2.5 py-2 flex-1">
+              <svg viewBox="0 0 280 156" class="w-full h-auto block font-sans" role="img" aria-label="4h/1h/15m/5m/1m五周期EMA5下穿EMA10全空共振做空信号图">
+                <!-- 5 red resonance pills -->
+                <g font-size="9.5" font-weight="600" class="font-mono">
+                  <rect x="10" y="10" width="46" height="20" rx="3" fill="#f25565" fill-opacity="0.16" stroke="#f25565" stroke-opacity="0.5"/>
+                  <text x="33" y="23.5" text-anchor="middle" fill="#f8717e">4h ↓</text>
+                  <rect x="63" y="10" width="46" height="20" rx="3" fill="#f25565" fill-opacity="0.16" stroke="#f25565" stroke-opacity="0.5"/>
+                  <text x="86" y="23.5" text-anchor="middle" fill="#f8717e">1h ↓</text>
+                  <rect x="116" y="10" width="48" height="20" rx="3" fill="#f25565" fill-opacity="0.16" stroke="#f25565" stroke-opacity="0.5"/>
+                  <text x="140" y="23.5" text-anchor="middle" fill="#f8717e">15m ↓</text>
+                  <rect x="171" y="10" width="46" height="20" rx="3" fill="#f25565" fill-opacity="0.16" stroke="#f25565" stroke-opacity="0.5"/>
+                  <text x="194" y="23.5" text-anchor="middle" fill="#f8717e">5m ↓</text>
+                  <rect x="224" y="10" width="46" height="20" rx="3" fill="#f25565" fill-opacity="0.28" stroke="#f8717e" stroke-width="1.2"/>
+                  <text x="247" y="23.5" text-anchor="middle" fill="#f8717e">1m ↓</text>
+                </g>
+
+                <line x1="12" y1="68" x2="268" y2="68" stroke="#18202c" stroke-width="1"/>
+                <line x1="12" y1="112" x2="268" y2="112" stroke="#18202c" stroke-width="1"/>
+
+                <!-- EMA10 (blue) & EMA5 (amber) death cross downward -->
+                <polyline points="16,52 72,58 130,68 186,86 262,108" fill="none" stroke="#60a5fa" stroke-width="1.6"/>
+                <polyline points="16,46 72,56 130,76 186,100 262,124" fill="none" stroke="#f0b429" stroke-width="1.8"/>
+                <text x="262" y="102" text-anchor="end" fill="#8ab8ff" font-size="9.5" class="font-mono">EMA10</text>
+                <text x="262" y="135" text-anchor="end" fill="#f5c451" font-size="9.5" class="font-mono">EMA5</text>
+
+                <!-- Trigger point -->
+                <polygon points="154,78 148,67 160,67" fill="#f25565"/>
+                <text x="140" y="132" text-anchor="middle" fill="#f8717e" font-size="10.5" font-weight="600">▼ 全空齐亮 · 开空</text>
+                <text x="140" y="147" text-anchor="middle" fill="#7f91a8" font-size="9.5">5 周期收盘均为 BEAR (不含 1d)</text>
+              </svg>
+            </div>
+          </article>
+
+          <!-- Entry 3: 15m Descending Trendline Breakout (LONG) -->
+          <article class="ledger-frame overflow-hidden flex flex-col">
+            <div class="flex items-center justify-between gap-2 px-3.5 py-2 bg-[#121822] border-b border-[#222b38]">
+              <h3 class="text-xs font-semibold text-[#38d99f]">做多 ② · 15m 破下降线</h3>
+              <span class="text-[10px] font-mono text-[#7f91a8]">每 15m</span>
+            </div>
+            <div class="bg-[#0b0e13] px-2.5 py-2 flex-1">
+              <svg viewBox="0 0 280 156" class="w-full h-auto block font-sans" role="img" aria-label="15m收盘实体突破下降对数趋势线做多信号图">
+                <line x1="12" y1="48" x2="268" y2="48" stroke="#18202c" stroke-width="1"/>
+                <line x1="12" y1="98" x2="268" y2="98" stroke="#18202c" stroke-width="1"/>
+
+                <!-- Price pulling back then breaking above descending line -->
+                <polyline points="16,118 52,44 92,98 130,62 162,102 184,84" fill="none" stroke="#9fb0c5" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+                <polyline points="184,84 202,56 234,42 264,22" fill="none" stroke="#22c58b" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
+
+                <!-- 15m descending trendline -->
+                <line x1="46" y1="40" x2="218" y2="84" stroke="#f0b429" stroke-width="1.8" stroke-dasharray="5 3"/>
+                <text x="128" y="34" text-anchor="middle" fill="#f5c451" font-size="10" font-weight="600"><tspan class="font-mono">15m</tspan> 下降线</text>
+
+                <!-- Breakout marker -->
+                <circle cx="202" cy="56" r="6" fill="#22c58b" fill-opacity="0.22"/>
+                <circle cx="202" cy="56" r="3" fill="#22c58b"/>
+                <polygon points="202,68 196,79 208,79" fill="#22c58b"/>
+
+                <text x="140" y="132" text-anchor="middle" fill="#38d99f" font-size="10.5" font-weight="600">▲ 实体站上下降线 · 开多</text>
+                <text x="140" y="147" text-anchor="middle" fill="#7f91a8" font-size="9.5">上根在线下 → 本根 15m 收盘站上</text>
+              </svg>
+            </div>
+          </article>
+
+          <!-- Entry 4: 15m Ascending Trendline Breakdown (SHORT) -->
+          <article class="ledger-frame overflow-hidden flex flex-col">
+            <div class="flex items-center justify-between gap-2 px-3.5 py-2 bg-[#121822] border-b border-[#222b38]">
+              <h3 class="text-xs font-semibold text-[#f8717e]">做空 ② · 15m 破上升线</h3>
+              <span class="text-[10px] font-mono text-[#7f91a8]">每 15m</span>
+            </div>
+            <div class="bg-[#0b0e13] px-2.5 py-2 flex-1">
+              <svg viewBox="0 0 280 156" class="w-full h-auto block font-sans" role="img" aria-label="15m收盘实体跌破上升对数趋势线做空信号图">
+                <line x1="12" y1="48" x2="268" y2="48" stroke="#18202c" stroke-width="1"/>
+                <line x1="12" y1="98" x2="268" y2="98" stroke="#18202c" stroke-width="1"/>
+
+                <!-- Price bouncing then breaking below ascending line -->
+                <polyline points="16,24 52,96 92,42 130,78 162,38 184,56" fill="none" stroke="#9fb0c5" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+                <polyline points="184,56 202,84 234,98 264,116" fill="none" stroke="#f25565" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
+
+                <!-- 15m ascending trendline (violet matching cockpit & modal) -->
+                <line x1="46" y1="100" x2="218" y2="56" stroke="#c084fc" stroke-width="1.8" stroke-dasharray="5 3"/>
+                <text x="128" y="114" text-anchor="middle" fill="#d8b4fe" font-size="10" font-weight="600"><tspan class="font-mono">15m</tspan> 上升线</text>
+
+                <!-- Breakdown marker -->
+                <circle cx="202" cy="84" r="6" fill="#f25565" fill-opacity="0.22"/>
+                <circle cx="202" cy="84" r="3" fill="#f25565"/>
+                <polygon points="202,72 196,61 208,61" fill="#f25565"/>
+
+                <text x="140" y="132" text-anchor="middle" fill="#f8717e" font-size="10.5" font-weight="600">▼ 实体跌破上升线 · 开空</text>
+                <text x="140" y="147" text-anchor="middle" fill="#7f91a8" font-size="9.5">上根在线上 → 本根 15m 收盘跌破</text>
+              </svg>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- Symmetric LONG & SHORT Risk Management Diagrams -->
+      <section aria-label="多空对称风控图解" class="space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-xs font-semibold text-[#f1f5f9]">② 怎么风控（以开仓价为基准，多空完全对称）</h2>
+          <span class="text-[11px] font-mono text-[#8ab8ff]">15m 警戒 · 1h 强离场 · 10s ATR 保本</span>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+          <!-- LONG Risk -->
+          <div class="ledger-frame overflow-hidden flex flex-col">
+            <div class="flex items-center justify-between gap-2 px-4 py-2 bg-[#121822] border-b border-[#222b38]">
+              <h3 class="text-xs font-semibold text-[#38d99f]">多单风控 (LONG)</h3>
+              <span class="text-[11px] font-mono text-[#9fb0c5]">向上锁利 · 向下止损</span>
+            </div>
+            <div class="bg-[#0b0e13] px-3 py-2">
+              <svg viewBox="0 0 460 206" class="w-full h-auto block font-sans" role="img" aria-label="多单持仓风控图：上方3.0倍ATR激活与0.6倍ATR保本线，下方15m警戒与1h强离场">
+                <!-- +3.0x ATR activation -->
+                <line x1="16" y1="36" x2="444" y2="36" stroke="#3b82f6" stroke-width="1.2" stroke-dasharray="4 3"/>
+                <text x="442" y="28" text-anchor="end" fill="#8ab8ff" font-size="11" font-weight="600"><tspan class="font-mono">+3.0×ATR</tspan> 触发激活</text>
+
+                <!-- +0.6x ATR lock line (ABOVE entry) -->
+                <line x1="214" y1="88" x2="444" y2="88" stroke="#22c58b" stroke-width="1.8"/>
+                <text x="442" y="80" text-anchor="end" fill="#38d99f" font-size="11" font-weight="600"><tspan class="font-mono">+0.6×ATR</tspan> 保本锁利线</text>
+                <line x1="214" y1="42" x2="214" y2="84" stroke="#3b82f6" stroke-width="1" stroke-dasharray="2 2"/>
+
+                <!-- Entry baseline -->
+                <line x1="16" y1="118" x2="444" y2="118" stroke="#4b5c75" stroke-width="1" stroke-dasharray="3 3"/>
+                <text x="442" y="112" text-anchor="end" fill="#9fb0c5" font-size="10.5">开仓价基准</text>
+
+                <!-- 15m warning (amber dashed, below entry) -->
+                <line x1="24" y1="150" x2="188" y2="138" stroke="#f0b429" stroke-width="1.5" stroke-dasharray="4 3"/>
+                <text x="24" y="164" fill="#f5c451" font-size="10" font-weight="600"><tspan class="font-mono">15m</tspan> 非同向 / 收回线内警戒</text>
+
+                <!-- 1h hard exit (red solid, below 15m) -->
+                <line x1="24" y1="184" x2="246" y2="168" stroke="#f25565" stroke-width="1.8"/>
+                <text x="24" y="199" fill="#f8717e" font-size="10.5" font-weight="600"><tspan class="font-mono">1h</tspan> 非同向 / 破防守线强离场</text>
+
+                <!-- Price trajectory -->
+                <polyline points="36,118 92,106 144,112 214,36 292,22 352,58 426,28" fill="none" stroke="#22c58b" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+                <circle cx="36" cy="118" r="3.5" fill="#f1f5f9"/>
+                <circle cx="214" cy="36" r="7" fill="#3b82f6" fill-opacity="0.24"/>
+                <circle cx="214" cy="36" r="3.5" fill="#60a5fa"/>
+              </svg>
+            </div>
           </div>
-          <div class="bg-[#0b0e13] px-3 py-2">
-            <svg viewBox="0 0 460 190" class="w-full h-auto block font-sans" role="img" aria-label="以开仓价为基准的15m警戒、1h防守强离场与3.0倍ATR激活、0.6倍ATR保本安全线示意图">
-              <!-- Entry baseline -->
-              <line x1="16" y1="130" x2="444" y2="130" stroke="#4b5c75" stroke-width="1" stroke-dasharray="3 3"/>
-              <text x="442" y="124" text-anchor="end" fill="#9fb0c5" font-size="10.5">开仓价基准</text>
 
-              <!-- +3.0x ATR activation line (well ABOVE entry) -->
-              <line x1="16" y1="42" x2="444" y2="42" stroke="#3b82f6" stroke-width="1.2" stroke-dasharray="4 3"/>
-              <text x="442" y="34" text-anchor="end" fill="#8ab8ff" font-size="11" font-weight="600"><tspan class="font-mono">+3.0×ATR</tspan> 触发激活</text>
+          <!-- SHORT Risk (Exact Mirror) -->
+          <div class="ledger-frame overflow-hidden flex flex-col">
+            <div class="flex items-center justify-between gap-2 px-4 py-2 bg-[#121822] border-b border-[#222b38]">
+              <h3 class="text-xs font-semibold text-[#f8717e]">空单风控 (SHORT)</h3>
+              <span class="text-[11px] font-mono text-[#9fb0c5]">向下锁利 · 向上止损</span>
+            </div>
+            <div class="bg-[#0b0e13] px-3 py-2">
+              <svg viewBox="0 0 460 206" class="w-full h-auto block font-sans" role="img" aria-label="空单持仓风控图：上方15m警戒与1h强离场，下方3.0倍ATR激活与0.6倍ATR保本线">
+                <!-- 1h hard exit (red solid, top) -->
+                <text x="24" y="16" fill="#f8717e" font-size="10.5" font-weight="600"><tspan class="font-mono">1h</tspan> 非同向 / 破防守线强离场</text>
+                <line x1="24" y1="24" x2="246" y2="40" stroke="#f25565" stroke-width="1.8"/>
 
-              <!-- +0.6x ATR breakeven lock line (ABOVE entry, turns on AFTER activation) -->
-              <line x1="214" y1="100" x2="444" y2="100" stroke="#22c58b" stroke-width="1.8"/>
-              <text x="442" y="93" text-anchor="end" fill="#38d99f" font-size="11" font-weight="600"><tspan class="font-mono">+0.6×ATR</tspan> 保本锁利线</text>
+                <!-- 15m warning (amber dashed, above entry) -->
+                <text x="24" y="54" fill="#f5c451" font-size="10" font-weight="600"><tspan class="font-mono">15m</tspan> 非同向 / 收回线内警戒</text>
+                <line x1="24" y1="60" x2="188" y2="72" stroke="#f0b429" stroke-width="1.5" stroke-dasharray="4 3"/>
 
-              <!-- Vertical connector showing activation enables lock line -->
-              <line x1="214" y1="48" x2="214" y2="96" stroke="#3b82f6" stroke-width="1" stroke-dasharray="2 2"/>
+                <!-- Entry baseline -->
+                <line x1="16" y1="88" x2="444" y2="88" stroke="#4b5c75" stroke-width="1" stroke-dasharray="3 3"/>
+                <text x="442" y="82" text-anchor="end" fill="#9fb0c5" font-size="10.5">开仓价基准</text>
 
-              <!-- 15m warning band (amber dashed) & 1h defense stop-loss line (red solid) -->
-              <line x1="24" y1="154" x2="180" y2="136" stroke="#f0b429" stroke-width="1.4" stroke-dasharray="4 3"/>
-              <text x="24" y="148" fill="#f5c451" font-size="10" font-weight="600"><tspan class="font-mono">15m</tspan> 非同向 / 回线警戒</text>
-              <line x1="24" y1="172" x2="236" y2="146" stroke="#f25565" stroke-width="1.8"/>
-              <text x="24" y="185" fill="#f8717e" font-size="10.5" font-weight="600"><tspan class="font-mono">1h</tspan> 非同向 / 破防守线强离场</text>
+                <!-- +0.6x ATR lock line (BELOW short entry) -->
+                <line x1="214" y1="118" x2="444" y2="118" stroke="#22c58b" stroke-width="1.8"/>
+                <text x="442" y="112" text-anchor="end" fill="#38d99f" font-size="11" font-weight="600"><tspan class="font-mono">+0.6×ATR</tspan> 保本锁利线</text>
+                <line x1="214" y1="122" x2="214" y2="164" stroke="#3b82f6" stroke-width="1" stroke-dasharray="2 2"/>
 
-              <!-- Price trajectory from entry through activation -->
-              <polyline points="36,130 92,118 144,124 214,42 292,26 352,66 426,34" fill="none" stroke="#22c58b" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+                <!-- +3.0x ATR activation (well BELOW short entry) -->
+                <line x1="16" y1="170" x2="444" y2="170" stroke="#3b82f6" stroke-width="1.2" stroke-dasharray="4 3"/>
+                <text x="442" y="186" text-anchor="end" fill="#8ab8ff" font-size="11" font-weight="600"><tspan class="font-mono">+3.0×ATR</tspan> 触发激活</text>
 
-              <!-- Entry dot -->
-              <circle cx="36" cy="130" r="3.5" fill="#f1f5f9"/>
-              <!-- Activation dot -->
-              <circle cx="214" cy="42" r="7" fill="#3b82f6" fill-opacity="0.24"/>
-              <circle cx="214" cy="42" r="3.5" fill="#60a5fa"/>
-            </svg>
-          </div>
-          <div class="px-4 py-2.5 bg-[#0e131b] border-t border-[#1c2532] flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#9fb0c5]">
-            <span><span class="font-mono text-[#f5c451] font-semibold">15m 警戒</span> 非同向 / 收回线内</span>
-            <span><span class="font-mono text-[#f8717e] font-semibold">1h 离场</span> 非同向 / 破防守线</span>
-            <span><span class="font-mono text-[#38d99f] font-semibold">ATR 保本</span> <span class="font-mono text-[#f1f5f9]">+3.0× → +0.6×</span></span>
+                <!-- Price trajectory falling into profit -->
+                <polyline points="36,88 92,100 144,94 214,170 292,184 352,148 426,178" fill="none" stroke="#f25565" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+                <circle cx="36" cy="88" r="3.5" fill="#f1f5f9"/>
+                <circle cx="214" cy="170" r="7" fill="#3b82f6" fill-opacity="0.24"/>
+                <circle cx="214" cy="170" r="3.5" fill="#60a5fa"/>
+              </svg>
+            </div>
           </div>
         </div>
       </section>

@@ -945,7 +945,11 @@ class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
             "Active positions panel must appear above historical analytics charts",
         )
         self.assertIn("3.0×ATR", playbook_html)
-        self.assertIn("怎么开单", playbook_html)
+        self.assertIn("四种开单信号", playbook_html)
+        self.assertIn("做多 ①", playbook_html)
+        self.assertIn("做空 ①", playbook_html)
+        self.assertIn("做多 ②", playbook_html)
+        self.assertIn("做空 ②", playbook_html)
         self.assertIn("怎么风控", playbook_html)
         self.assertNotIn("ADX", playbook_html, "Obsolete ADX filter copy must be removed from playbook")
 
