@@ -21,7 +21,7 @@
 
 ## 四重双向风控闭环与节拍
 
-- **Feature 1（趋势状态切换预警 · 1h / 快照更新触发）**：当白名单标的切入 `TREND_LONG`、`TREND_SHORT`、`PULLBACK_LONG`、`PULLBACK_SHORT` 时推送 Server 酱提醒，指引前往 TV 15m 图画顺势对数趋势线。
+- **Feature 1（五周期趋势共振开单信号 · 每 1m 收盘+6s · 不含 1d）**：对白名单标的校验 `4h / 1h / 15m / 5m / 1m` 已收盘 K 线的纯 `EMA(5/10)` 方向，5 周期全多 → 推送做多信号，5 周期全空 → 推送做空信号（边缘触发，无时间冷却，不再推送趋势状态切换告警）。
 - **Feature 2（15m 多空双向突破入场 · 每 15m 收盘+10s）**：自动按趋势线斜率区分方向——**下降线向上突破 → 做多开仓信号**；**上升线向下跌破 → 做空开仓信号**。
 - **Feature 3（1h 破线双向止损 · 每 1h 整点收盘+10s）**：同步币安实盘 **LONG & SHORT** 全部持仓（按 `(symbol, side)` 复合键隔离）；优先匹配 `1h` 防守线（未补画前自动回退 `15m` 线兜底，补画后自动升级），1h 收盘多单跌破 / 空单上穿趋势线即推送止损预警。
 - **Feature 4（1h ATR 动态移动保本 · 每 10s 实时巡检）**：开仓/均价变动时锁定入场 `1h ATR(14)%`：
@@ -54,7 +54,7 @@ python3 scripts/scan_second_leg_pool.py --database runs/account.sqlite3
 # 启动看板 Web 与 JSON API 服务（默认监听 127.0.0.1:18083）
 python3 scripts/account_dashboard_api.py --database runs/account.sqlite3 --port 18083
 
-# 启动多空双向风控守护后台进程 (10s ATR保本 + 15m 多空突破 + 1h 破线止损)
+# 启动多空双向风控守护后台进程 (10s ATR保本 + 1m 五周期共振 + 15m 多空突破 + 1h 破线止损)
 python3 scripts/trade_alert_daemon.py --daemon
 
 # 手动录入 / 查看 / 平仓（支持 --side LONG|SHORT）

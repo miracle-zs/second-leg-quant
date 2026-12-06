@@ -20,7 +20,7 @@ web
 
 ## Operating Context
 
-- **日常工作流**：在「策略驾驶舱（`index.html`）」一眼扫视 BTC / ETH / ZEC 四周期方向、1h ATR% 与自动保本预估、ADX/ER 流畅度；在 `TREND_LONG/SHORT` 或 `PULLBACK` 阶段进入 TV `15m` 图顺势画对数线；后台守护进程在 15m 收盘确认多空突破并推送 Server 酱，同步币安实盘多空持仓并在 1h 收盘确认防守线止损、每 10s 按 1h ATR 巡检移动保本；在「账户数据分析（`account.html`）」查看多空全受控持仓进度与分标的/多空绩效归因。
+- **日常工作流**：在「策略驾驶舱（`index.html`）」一眼扫视 BTC / ETH / ZEC 四周期方向、1h ATR% 与自动保本预估、ADX/ER 流畅度；在 `TREND_LONG/SHORT` 或 `PULLBACK` 阶段进入 TV `15m` 图顺势画对数线；后台守护进程仅在两类开单信号（`4h/1h/15m/5m/1m` 五周期 `EMA5/EMA10` 共振，以及 `15m` 趋势线实体突破/跌破）出现时推送入场提醒，并同步币安实盘多空持仓在 `1h` 收盘确认防守线止损、每 `10s` 按 `1h ATR` 巡检移动保本；在「账户数据分析（`account.html`）」查看多空全受控持仓进度与分标的/多空绩效归因。
 - **使用环境**：长时间盯盘环境，对等宽数字对齐（`tabular-nums`）、多空方向区分度及高对比度可读性要求高。
 
 ## Capabilities and Constraints

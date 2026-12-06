@@ -3,10 +3,10 @@
 """
 “主流趋势双向风控系统”实盘风控与信号预警守护进程 (Trade Alert & Risk Management Daemon)
 ==============================================================================
-核心三层节拍四重风控闭环架构:
-1. Feature 1 (核心标的趋势状态切换提醒 · 1h / 快照更新触发):
-   监控 SQLite 核心白名单快照 (`candidate_snapshot`)，当 BTC/ETH/ZEC 切入流畅多/空或回踩蓄势状态，
-   触发 Server酱 微信提醒，指引在 TradingView 绘制 15m 顺势对数趋势线。
+核心四层节拍两入场两风控闭环架构:
+1. Feature 1 (五周期趋势共振开单信号 · 每 1m 收盘+6s · 不含 1d):
+   对白名单核心标的 (BTC/ETH/ZEC) 校验 4h / 1h / 15m / 5m / 1m 已收盘 K 线的 EMA(5/10) 趋势方向，
+   全部 5 周期多头共振 → 开多提醒；全部 5 周期空头共振 → 开空提醒（边缘触发，无冷却，不推趋势状态切换）。
 2. Feature 2 (15m 多空双向突破入场提醒 · 每 15m 收盘+10s):
    读取 TV 云端 15m 画线，下降线被 15m 收盘突破 → 开多提醒；上升线被 15m 收盘跌破 → 开空提醒。
 3. Feature 3 (1h 持仓破线双向止损 · 每 1h 整点收盘+10s):
@@ -455,8 +455,10 @@ def run_evaluation_cycle(
     state_store: ResonanceStateStore,
     pos_store: PositionStore,
     cfg: dict[str, Any],
+    *,
+    tf_trend_cache: Optional[dict[tuple[str, str], dict[str, Any]]] = None,
 ) -> dict[str, Any]:
-    """运行全套多空风控四重闭环单次评测 (15m 突破 + 1h 止损 + 1h ATR 保本)。"""
+    """运行全套多空开单与风控单次评测 (五周期共振 + 15m 突破 + 1h 止损 + 1h ATR 保本)。"""
     layout_id = cfg.get("tradingview_layout_id", DEFAULT_TV_LAYOUT_ID)
     atr_cfg = cfg.get("atr_cfg") or get_atr_trailing_config()
     watchlist = cfg.get("watchlist_symbols") or get_watchlist_symbols()
@@ -478,10 +480,18 @@ def run_evaluation_cycle(
     bucket_15m = int(now_ts // 900) * 900
     bucket_1h = int(now_ts // 3600) * 3600
     candle_cache: dict[str, dict] = {}
+    f1_status: dict[str, Any] = {}
     f2_status: dict[str, Any] = {}
     f3_status: dict[str, Any] = {}
     res_alerts = check_feature_1_resonance(
-        notifier, state_store, layout_id=layout_id, database_path=db_path
+        notifier,
+        state_store,
+        layout_id=layout_id,
+        watchlist=watchlist,
+        database_path=db_path,
+        now_ts=now_ts,
+        tf_trend_cache=tf_trend_cache,
+        status=f1_status,
     )
     bo_alerts = check_feature_2_breakout(
         notifier,
@@ -506,8 +516,9 @@ def run_evaluation_cycle(
 
     result = {
         "timestamp": get_beijing_time_str(),
-        "feature_1_regime_changes": len(res_alerts),
+        "feature_1_five_tf_resonance": len(res_alerts),
         "feature_1_resonance_new": len(res_alerts),
+        "feature_1_had_error": bool(f1_status.get("had_error")),
         "feature_2_breakout_signals": len(bo_alerts),
         "feature_2_had_error": bool(f2_status.get("had_error")),
         "feature_3_stop_loss_signals": len(sl_alerts),
@@ -520,14 +531,14 @@ def run_evaluation_cycle(
         "binance_active_positions": binance_sync_info.get("active_count", 0) if binance_sync_info else 0,
     }
     logger.info(
-        f"✓ 评测完成: 状态切换={len(res_alerts)}, 15m多空突破={len(bo_alerts)}, "
+        f"✓ 评测完成: 五周期共振={len(res_alerts)}, 15m多空突破={len(bo_alerts)}, "
         f"1h破线止损={len(sl_alerts)}, ATR保本事件={len(ts_events)}, 币安同步={result['binance_synced']}"
     )
     return result
 
 
 class TradeAlertDaemon:
-    """持续后台守护进程（10s ATR保本 + 15m 多空突破 + 1h 破线风控与趋势切换）。"""
+    """持续后台守护进程（10s ATR保本 + 1m 五周期共振 + 15m 多空突破 + 1h 破线止损）。"""
 
     def __init__(self, cfg: dict[str, Any], dry_run: bool = False):
         self.cfg = cfg
@@ -536,15 +547,16 @@ class TradeAlertDaemon:
         self.state_store = ResonanceStateStore(self.database)
         self.pos_store = PositionStore(self.database)
         self.running = True
+        self.last_evaluated_1m_bucket = 0
         self.last_evaluated_15m_bucket = 0
         self.last_evaluated_1h_bucket = 0
         self._eval_15m_bucket = 0
         self._eval_1h_bucket = 0
+        self._tf_trend_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self._feature_retry_state: dict[str, dict[str, Any]] = {
             "f2": {"done": False, "count": 0, "last_ts": 0.0},
             "f3": {"done": False, "count": 0, "last_ts": 0.0},
         }
-        self._last_pool_stamp: Optional[str] = None
         self._ro_loop_active: bool = False
         self._shared_ro_conn: Optional[sqlite3.Connection] = None
         self._ro_inode: Optional[tuple[int, int]] = None
@@ -628,7 +640,7 @@ class TradeAlertDaemon:
         return True
 
     def run_iteration(self, now: Optional[float] = None) -> None:
-        """执行单次守护主循环节拍 (10s 持仓+ATR保本 / 15m 突破 / 1h 破线止损+趋势切换)。"""
+        """执行单次守护主循环节拍 (10s 持仓+ATR保本 / 1m 五周期共振 / 15m 突破 / 1h 破线止损)。"""
         now_ts = now if now is not None else time.time()
         layout_id = self.cfg.get("tradingview_layout_id", DEFAULT_TV_LAYOUT_ID)
         atr_cfg = self.cfg.get("atr_cfg") or get_atr_trailing_config()
@@ -661,33 +673,33 @@ class TradeAlertDaemon:
             )
             has_pending_stop_loss = any("pending_stop_loss_candle" in p for p in open_positions)
 
+            bucket_1m = int(now_ts // 60) * 60
+            seconds_into_1m = now_ts - bucket_1m
             bucket_15m = int(now_ts // 900) * 900
             seconds_into_15m = now_ts - bucket_15m
             bucket_1h = int(now_ts // 3600) * 3600
             seconds_into_1h = now_ts - bucket_1h
             candle_cache: dict[str, dict] = {}
 
-            pool_stamp = (
-                self._last_pool_stamp
-                if db_unchanged
-                else db_store.load_candidate_version(self.database, conn=ro_conn)
-            )
-            pool_updated = pool_stamp is not None and pool_stamp != self._last_pool_stamp
             f1_checked_in_iteration = False
             f1_had_error = False
 
-            if pool_updated:
+            # --- 1m 收盘窗口：Feature 1 五周期趋势共振开单信号 (4h/1h/15m/5m/1m, 不含 1d) ---
+            if seconds_into_1m >= 6 and self.last_evaluated_1m_bucket != bucket_1m:
                 f1_status: dict[str, Any] = {}
                 check_feature_1_resonance(
                     self.notifier,
                     self.state_store,
                     layout_id=layout_id,
+                    watchlist=watchlist,
                     database_path=self.database,
+                    now_ts=now_ts,
+                    tf_trend_cache=self._tf_trend_cache,
                     status=f1_status,
                 )
                 f1_had_error = bool(f1_status.get("had_error"))
                 if not f1_had_error:
-                    self._last_pool_stamp = pool_stamp
+                    self.last_evaluated_1m_bucket = bucket_1m
                 f1_checked_in_iteration = True
 
             # --- 15m 收盘窗口：Feature 2 多空双向趋势线突破扫描 ---
@@ -737,23 +749,11 @@ class TradeAlertDaemon:
                         retry_only=True,
                     )
 
-            # --- 1h 整点收盘窗口：Feature 1 趋势切换 + Feature 3 1h 破线止损风控 ---
+            # --- 1h 整点收盘窗口：Feature 3 1h 破线止损风控 ---
             f3_mutated = False
             if seconds_into_1h >= 10 and self.last_evaluated_1h_bucket != bucket_1h:
                 if self._eval_1h_bucket != bucket_1h:
-                    logger.info(f"🕐 进入 1h 整点收盘风控窗口 ({get_beijing_time_str(now_ts)})，启动 Feature 1/3 校验...")
-                    if not f1_checked_in_iteration:
-                        f1_win_status: dict[str, Any] = {}
-                        check_feature_1_resonance(
-                            self.notifier,
-                            self.state_store,
-                            layout_id=layout_id,
-                            database_path=self.database,
-                            status=f1_win_status,
-                        )
-                        f1_had_error = bool(f1_win_status.get("had_error"))
-                        if pool_stamp is not None and not f1_had_error:
-                            self._last_pool_stamp = pool_stamp
+                    logger.info(f"🕐 进入 1h 整点收盘风控窗口 ({get_beijing_time_str(now_ts)})，启动 Feature 3 1h 止损校验...")
                     self._eval_1h_bucket = bucket_1h
                     self._feature_retry_state["f3"] = {"done": False, "count": 0, "last_ts": 0.0}
 
@@ -831,6 +831,7 @@ class TradeAlertDaemon:
             f"[{atr_cfg['atr_activation_min_pct']}%~{atr_cfg['atr_activation_max_pct']}%], "
             f"× {atr_cfg['atr_lock_mult']} 锁利 [{atr_cfg['atr_lock_min_pct']}%~{atr_cfg['atr_lock_max_pct']}%]"
         )
+        logger.info("   • 五周期共振开单信号 (4h/1h/15m/5m/1m, 不含 1d): 每 1m 收盘+6s (边缘触发, 无冷却)")
         logger.info("   • 15m 多空突破判定窗口: mm:00+10s, mm:15+10s, mm:30+10s, mm:45+10s")
         logger.info("   • 1h 破线止损风控窗口: 每小时整点 HH:00+10s")
         logger.info("   • ATR 移动保本刷新周期: 每 10 秒")
@@ -842,10 +843,18 @@ class TradeAlertDaemon:
 
         startup_ts = time.time()
         try:
-            cycle_res = run_evaluation_cycle(self.notifier, self.state_store, self.pos_store, self.cfg)
-            self._last_pool_stamp = db_store.load_candidate_version(self.database)
+            cycle_res = run_evaluation_cycle(
+                self.notifier,
+                self.state_store,
+                self.pos_store,
+                self.cfg,
+                tf_trend_cache=self._tf_trend_cache,
+            )
+            startup_1m = int(startup_ts // 60) * 60
             startup_15m = int(startup_ts // 900) * 900
             startup_1h = int(startup_ts // 3600) * 3600
+            if (startup_ts - startup_1m) >= 6 and not cycle_res.get("feature_1_had_error"):
+                self.last_evaluated_1m_bucket = startup_1m
             if (startup_ts - startup_15m) >= 10 and not cycle_res.get("feature_2_had_error"):
                 self.last_evaluated_15m_bucket = startup_15m
             if (startup_ts - startup_1h) >= 10 and not cycle_res.get("feature_3_had_error"):
@@ -911,11 +920,11 @@ def main() -> None:
     managed_handlers = configure_logging()
     try:
         parser = argparse.ArgumentParser(
-            description="“主流趋势双向风控系统”守护进程 (15m多空入场 / 1h破线风控 / 1h ATR移动保本)"
+            description="“主流趋势双向风控系统”守护进程 (五周期共振 / 15m多空突破 / 1h破线止损 / 1h ATR移动保本)"
         )
         parser.add_argument("--sync-binance", action="store_true", help="立即从币安合约拉取实盘活跃多空持仓并自动同步")
         parser.add_argument("--check-once", action="store_true", help="执行单次全量评测并输出汇总")
-        parser.add_argument("--daemon", action="store_true", help="启动持续后台守护进程 (10s ATR保本 + 15m突破 + 1h止损)")
+        parser.add_argument("--daemon", action="store_true", help="启动持续后台守护进程 (10s ATR保本 + 1m五周期共振 + 15m突破 + 1h止损)")
         parser.add_argument("--add-pos", nargs=2, metavar=("SYMBOL", "ENTRY_PRICE"), help="手动录入新持仓 (例如: --add-pos BTCUSDT 95000)")
         parser.add_argument("--side", choices=["LONG", "SHORT"], default=None, help="持仓方向 LONG 或 SHORT (与 --add-pos / --close-pos 配合)")
         parser.add_argument("--amount", type=float, default=0.0, help="持仓数量 (与 --add-pos 配合使用)")

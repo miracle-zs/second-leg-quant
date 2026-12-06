@@ -26,6 +26,7 @@ from binance_client import (  # noqa: E402
     BinanceAPIError,
     fetch_ticker_prices,
     get_closed_15m_candle,
+    get_closed_candles,
 )
 import binance_position_client as bpc  # noqa: E402
 from config import (  # noqa: E402
@@ -39,6 +40,7 @@ from config import (  # noqa: E402
     normalize_position_side,
 )
 import db_store  # noqa: E402
+from http_client import HttpError  # noqa: E402
 import scan_second_leg_pool as scanner  # noqa: E402
 import tv_trendline_engine as tve  # noqa: E402
 from tv_trendline_engine import (  # noqa: E402
@@ -55,29 +57,14 @@ logger = logging.getLogger("trade_alert_daemon")
 _EXECUTOR_LOCK = threading.Lock()
 _CANDLE_EXECUTOR: Optional[ThreadPoolExecutor] = None
 
-_ACTIONABLE_REGIMES = frozenset({"TREND_LONG", "TREND_SHORT", "PULLBACK_LONG", "PULLBACK_SHORT"})
-_REGIME_LABELS: dict[str, tuple[str, str, str]] = {
-    "TREND_LONG": (
-        "📈 流畅多头",
-        "📈 流畅多头趋势确立 (4h+1h 多头共振)",
-        "请在 15m 图表顺势连接回调高点绘制下降对数趋势线，等待 15m 阳线实体突破做多；入场后切换 1h 图画上升防守线。",
-    ),
-    "TREND_SHORT": (
-        "📉 流畅空头",
-        "📉 流畅空头趋势确立 (4h+1h 空头共振)",
-        "请在 15m 图表顺势连接反弹低点绘制上升对数趋势线，等待 15m 阴线实体跌破做空；入场后切换 1h 图画下降防守线。",
-    ),
-    "PULLBACK_LONG": (
-        "🎯 多头回踩",
-        "🎯 4h 多头顺势中的 1h 回踩蓄势",
-        "大周期 4h 仍为多头结构，当前 1h 回调收敛；可在 15m 图绘制下降对数趋势线，等待实体突破开启二段多单。",
-    ),
-    "PULLBACK_SHORT": (
-        "🎯 空头反抽",
-        "🎯 4h 空头顺势中的 1h 反抽蓄势",
-        "大周期 4h 仍为空头结构，当前 1h 反抽收敛；可在 15m 图绘制上升对数趋势线，等待实体跌破开启二段空单。",
-    ),
-}
+_FIVE_TF_RESONANCE_SPECS: tuple[tuple[str, int], ...] = (
+    ("4h", 14400),
+    ("1h", 3600),
+    ("15m", 900),
+    ("5m", 300),
+    ("1m", 60),
+)
+_FIVE_TF_KLINE_LIMIT = 50
 
 
 def _get_candle_executor() -> ThreadPoolExecutor:
@@ -133,189 +120,294 @@ def check_feature_1_resonance(
     state_store: ResonanceStateStore,
     layout_id: str = DEFAULT_TV_LAYOUT_ID,
     cold_start: bool = True,
-    debounce_hours: float = 0.0,
+    watchlist: Optional[Sequence[str]] = None,
     database_path: Optional[Path] = None,
+    now_ts: Optional[float] = None,
+    tf_trend_cache: Optional[dict[tuple[str, str], dict[str, Any]]] = None,
+    candle_fetcher: Optional[Callable[[str, str, int], Sequence[Mapping[str, Any]]]] = None,
     status: Optional[Dict[str, Any]] = None,
 ) -> List[dict]:
     """
-    Feature 1 (核心标的趋势状态切换预警):
-    监控 SQLite `candidate_snapshot` 中核心白名单标的的市场状态 (`regime`):
-    - 冷启动基准建立：首次运行仅记录各标的当前 regime 与观察列表，不发打扰通知。
-    - 状态切换：当标的切入可操作趋势状态 (`TREND_LONG` / `TREND_SHORT` / `PULLBACK_LONG` / `PULLBACK_SHORT`)
-      且不同于上次记录的状态时推送 Server酱 微信提醒，指引在 15m 绘制顺势对数趋势线。
-    - 保留 `active_resonance_symbols` 为当前观察池全部标的，供下游兼容读取。
+    Feature 1 (五周期趋势共振开单信号 · 4h / 1h / 15m / 5m / 1m · 不含 1d):
+    基于已收盘 K 线的纯 EMA(5/10) 趋势方向（复用 `scanner.evaluate_timeframe_trend`），
+    不对 ADX/ER 流畅度设门槛，不设时间冷却：
+    - 全部 5 周期均为 BULL → 触发五周期多头共振开多信号 (LONG)
+    - 全部 5 周期均为 BEAR → 触发五周期空头共振开空信号 (SHORT)
+    - 仅在边缘切换 (`NONE/反向 -> LONG/SHORT`) 时推送，持续共振不重复打扰；
+      任一周期破坏共振后再次集齐 5 周期共振时立即重新推送。
+    - 4h → 1h → 15m → 5m → 1m 降序短路求值并按各自 K 线桶缓存，显著降低 API 请求量。
+    - 冷启动首次初始化仅记录当前共振基线，不发送历史打扰通知。
     """
-    db_target = Path(database_path) if database_path is not None else state_store.database
-    candidates = _load_candidate_pool(db_target)
-    if candidates is None:
+    raw_watchlist = watchlist if watchlist is not None else get_watchlist_symbols()
+    normalized_watchlist: list[str] = []
+    seen_syms: set[str] = set()
+    for raw in raw_watchlist:
+        sym = normalize_futures_symbol(raw) if isinstance(raw, str) else ""
+        if sym and sym not in seen_syms:
+            seen_syms.add(sym)
+            normalized_watchlist.append(sym)
+    if not normalized_watchlist:
         return []
 
-    current_coins: dict[str, dict[str, Any]] = {}
-    for idx, c in enumerate(candidates):
-        if not isinstance(c, dict):
-            logger.warning(f"跳过第 {idx} 条非字典候选记录: {type(c).__name__}")
-            continue
-        raw_sym = c.get("symbol")
-        sym = normalize_futures_symbol(raw_sym) if isinstance(raw_sym, str) else ""
-        if not sym:
-            logger.warning(f"跳过缺失有效 symbol 的候选记录: {c!r}")
-            continue
-        try:
-            price_val = _parse_optional_finite_float(c.get("price"))
-            if price_val is not None and price_val <= 0:
-                raise ValueError(f"non-positive price={price_val}")
-            _parse_optional_finite_float(c.get("atr_1h_pct"))
-            _parse_optional_finite_float(c.get("adx_1h"))
-            _parse_optional_finite_float(c.get("er_1h"))
-            _parse_optional_finite_float(c.get("funding_rate_4h_pct"))
-        except (TypeError, ValueError) as e:
-            logger.warning(f"跳过 {sym} 畸形观察池记录: {e}")
-            continue
-        current_coins[sym] = c
+    eval_ts = float(now_ts) if now_ts is not None else time.time()
+    now_str = get_beijing_time_str(eval_ts)
+    cache = tf_trend_cache if tf_trend_cache is not None else {}
+    fetch_candles = (
+        candle_fetcher
+        if candle_fetcher is not None
+        else (lambda s, iv, lim: get_closed_candles(s, interval=iv, limit=lim, allow_empty=False))
+    )
 
-    now_ts = time.time()
-    now_str = get_beijing_time_str(now_ts)
-    all_symbols = set(current_coins.keys())
-    pending_notifications: list[tuple[str, dict[str, Any], str, str, str, str, str]] = []
+    evaluated: dict[str, tuple[str, dict[str, dict[str, Any]]]] = {}
+    any_fetch_error = False
+
+    for sym in normalized_watchlist:
+        tf_results: dict[str, dict[str, Any]] = {}
+        target_dir: Optional[str] = None
+        aligned = True
+        symbol_failed = False
+
+        for interval, step_sec in _FIVE_TF_RESONANCE_SPECS:
+            bucket_ts = int(eval_ts // step_sec) * step_sec
+            cache_key = (sym, interval)
+            cached = cache.get(cache_key)
+            if cached is not None and cached["bucket"] == bucket_ts:
+                entry = cached
+            else:
+                try:
+                    bars = fetch_candles(sym, interval, _FIVE_TF_KLINE_LIMIT)
+                except (BinanceAPIError, HttpError, TimeoutError, OSError) as e:
+                    logger.warning(f"五周期共振拉取 {sym} ({interval}) K线失败: {e}")
+                    symbol_failed = True
+                    any_fetch_error = True
+                    if status is not None:
+                        status["had_error"] = True
+                    break
+                if not bars:
+                    logger.warning(f"五周期共振 {sym} ({interval}) 返回空 K线列表，跳过本轮判断")
+                    symbol_failed = True
+                    any_fetch_error = True
+                    if status is not None:
+                        status["had_error"] = True
+                    break
+                direction, ema5, ema10, spread_pct = scanner.evaluate_timeframe_trend(
+                    bars, fast=5, slow=10, neutral_band_pct=0.03
+                )
+                last_bar = bars[-1]
+                close_val = float(last_bar["close"])
+                open_time = int(last_bar["open_time"])
+                close_time = int(last_bar["close_time"])
+                candle_time = str(last_bar.get("candle_time") or get_beijing_time_str(open_time)[:16])
+                entry = {
+                    "bucket": bucket_ts,
+                    "direction": direction,
+                    "ema5": ema5,
+                    "ema10": ema10,
+                    "spread_pct": spread_pct,
+                    "close": close_val,
+                    "open_time": open_time,
+                    "close_time": close_time,
+                    "candle_time": candle_time,
+                }
+                # Only freeze into this bucket's cache once Binance has published this bucket's closed bar.
+                if open_time >= bucket_ts - step_sec:
+                    cache[cache_key] = entry
+
+            tf_results[interval] = entry
+            direction = entry["direction"]
+            if interval == "4h":
+                if direction not in ("BULL", "BEAR"):
+                    aligned = False
+                    break
+                target_dir = direction
+            elif direction != target_dir:
+                aligned = False
+                break
+
+        if symbol_failed:
+            continue
+
+        resonance_state = (
+            ("LONG" if target_dir == "BULL" else "SHORT")
+            if (aligned and target_dir in ("BULL", "BEAR"))
+            else "NONE"
+        )
+        evaluated[sym] = (resonance_state, tf_results)
+
+    if not evaluated:
+        return []
+
+    pending_alerts: list[tuple[str, str, str, dict[str, dict[str, Any]]]] = []
 
     with state_store.transaction():
-        is_initialized = bool(state_store.data.get("initialized"))
-        last_regimes: dict[str, str] = dict(state_store.data.get("last_regimes") or {})
-        history = state_store.data.setdefault("history", {})
+        is_initialized = bool(state_store.data.get("five_tf_initialized"))
+        last_states: dict[str, str] = {
+            str(k): str(v).upper()
+            for k, v in (state_store.data.get("five_tf_resonance_state") or {}).items()
+        }
 
         if cold_start and not is_initialized:
-            logger.info(
-                f"冷启动基准建立: 记录当前 {len(all_symbols)} 个核心标的趋势状态为初始基准，不发送微信通知。"
-            )
-            state_store.data["initialized"] = True
-            state_store.data["active_resonance_symbols"] = sorted(all_symbols)
-            for sym, coin in current_coins.items():
-                regime = str(coin.get("regime") or "RANGE").upper()
-                last_regimes[sym] = regime
-                if sym not in history:
-                    history[sym] = {
-                        "symbol": sym,
-                        "regime": regime,
-                        "first_detected": coin.get("regime_detected_at") or now_str,
-                        "last_notified_at": now_str,
-                        "last_notified_time": int(now_ts),
-                        "tv_link": build_tv_chart_link(layout_id, sym, interval="15"),
-                    }
-            state_store.data["last_regimes"] = last_regimes
+            for sym, (res_state, _tf_res) in evaluated.items():
+                last_states[sym] = res_state
+            state_store.data["five_tf_resonance_state"] = last_states
+            state_store.data["active_resonance_symbols"] = sorted(normalized_watchlist)
+            if not any_fetch_error:
+                state_store.data["five_tf_initialized"] = True
+                logger.info(
+                    f"五周期共振冷启动基准建立: 记录 {len(evaluated)} 个标的初始状态 {last_states}，不发送微信通知。"
+                )
+            else:
+                logger.warning("五周期共振冷启动存在拉取异常，暂保留未初始化状态待下轮补齐。")
             state_store.save()
             return []
 
-        state_dirty = sorted(all_symbols) != sorted(state_store.get_active_symbols())
-        next_regimes = dict(last_regimes)
+        state_dirty = sorted(normalized_watchlist) != sorted(state_store.get_active_symbols())
+        next_states = dict(last_states)
 
-        for sym in sorted(all_symbols):
-            coin = current_coins[sym]
-            regime = str(coin.get("regime") or "RANGE").upper()
-            prev_regime = last_regimes.get(sym)
+        for sym in normalized_watchlist:
+            if sym not in evaluated:
+                continue
+            curr_state, tf_results = evaluated[sym]
+            prev_state = last_states.get(sym, "NONE")
 
-            if regime not in _ACTIONABLE_REGIMES:
-                if next_regimes.get(sym) != regime:
-                    next_regimes[sym] = regime
+            if curr_state == "NONE":
+                if prev_state != "NONE" or sym not in last_states:
+                    next_states[sym] = "NONE"
                     state_dirty = True
                 continue
 
-            if prev_regime == regime:
+            if curr_state == prev_state:
                 continue
 
-            hist = history.get(sym, {})
-            last_notified_ts = hist.get("last_notified_time")
-            if debounce_hours > 0 and last_notified_ts is not None and hist.get("regime") == regime:
-                age_sec = now_ts - float(last_notified_ts)
-                if age_sec < (debounce_hours * 3600.0):
-                    logger.info(
-                        f"{debounce_hours:g}h防抖拦截: {sym} ({regime}) 在前 {debounce_hours:g} 小时内已通知过。"
-                    )
-                    next_regimes[sym] = regime
-                    state_dirty = True
-                    continue
+            pending_alerts.append((sym, curr_state, prev_state, tf_results))
 
-            badge, heading, guidance = _REGIME_LABELS[regime]
-            tv_link = build_tv_chart_link(layout_id, sym, interval="15")
-            price_val = _parse_optional_finite_float(coin.get("price"))
-            atr_pct = _parse_optional_finite_float(coin.get("atr_1h_pct"))
-            act_pct = _parse_optional_finite_float(coin.get("atr_activation_pct"))
-            lock_pct = _parse_optional_finite_float(coin.get("atr_lock_pct"))
-            adx_val = _parse_optional_finite_float(coin.get("adx_1h"))
-            er_val = _parse_optional_finite_float(coin.get("er_1h"))
-            fr_pct = _parse_optional_finite_float(coin.get("funding_rate_4h_pct"))
+        if state_dirty or (not is_initialized and not any_fetch_error):
+            if not any_fetch_error:
+                state_store.data["five_tf_initialized"] = True
+            state_store.data["active_resonance_symbols"] = sorted(normalized_watchlist)
+            state_store.data["five_tf_resonance_state"] = next_states
+            state_store.save()
 
-            price_str = f"${format_alert_price(price_val)}" if price_val is not None else "--"
-            atr_str = f"{atr_pct:.2f}%" if atr_pct is not None else "--"
-            be_str = (
-                f"浮盈 +{act_pct:.2f}% 启动 → 锁 +{lock_pct:.2f}%"
+    if not pending_alerts:
+        return []
+
+    db_target = Path(database_path) if database_path is not None else state_store.database
+    snapshot_by_sym: dict[str, dict[str, Any]] = {}
+    if db_target.exists():
+        candidates = _load_candidate_pool(db_target)
+        if candidates:
+            for c in candidates:
+                if isinstance(c, dict) and isinstance(c.get("symbol"), str):
+                    s_norm = normalize_futures_symbol(c["symbol"])
+                    if s_norm:
+                        snapshot_by_sym[s_norm] = c
+
+    sent_items: list[tuple[str, str, str, str, dict[str, Any]]] = []
+    alerted_list: list[dict[str, Any]] = []
+
+    for sym, curr_state, prev_state, tf_results in pending_alerts:
+        is_long = curr_state == "LONG"
+        tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
+        tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
+        bar_1m = tf_results["1m"]
+        price_str = f"${format_alert_price(bar_1m['close'])}"
+        close_1m_time = get_beijing_time_str(float(bar_1m["close_time"]))
+
+        tf_lines = []
+        for iv, _step in _FIVE_TF_RESONANCE_SPECS:
+            tf_entry = tf_results[iv]
+            sp = tf_entry["spread_pct"]
+            sp_str = f"{sp:+.2f}%" if sp is not None else "--"
+            tf_lines.append(f"`{iv}: {tf_entry['direction']} ({sp_str})`")
+        tf_summary = " / ".join(tf_lines)
+
+        snap = snapshot_by_sym.get(sym, {})
+        atr_pct = _parse_optional_finite_float(snap.get("atr_1h_pct"))
+        act_pct = _parse_optional_finite_float(snap.get("atr_activation_pct"))
+        lock_pct = _parse_optional_finite_float(snap.get("atr_lock_pct"))
+        atr_line = ""
+        if atr_pct is not None:
+            be_part = (
+                f"（保本预估: 浮盈 +{act_pct:.2f}% 启动 → 锁 +{lock_pct:.2f}%）"
                 if (act_pct is not None and lock_pct is not None)
-                else "--"
+                else ""
             )
-            tf_str = (
-                f"15m:{coin.get('trend_15m', '--')} / "
-                f"1h:{coin.get('trend_1h', '--')} / "
-                f"4h:{coin.get('trend_4h', '--')} / "
-                f"1d:{coin.get('trend_1d', '--')}"
-            )
-            smooth_str = f"ADX {adx_val:.1f} / ER {er_val:.2f}" if (adx_val is not None and er_val is not None) else "--"
-            fr_str = f"{fr_pct:+.4f}%" if fr_pct is not None else "--"
-            detected_at = str(coin.get("regime_detected_at") or now_str)
+            atr_line = f"\n- **1h ATR(14) 波动**: `{atr_pct:.2f}%`{be_part}"
 
-            title = f"{badge} 切换: {sym} 进入{badge.split()[-1]}，请画 15m 趋势线"
-            desp = f"""### {heading}
+        if is_long:
+            title = f"🔥 五周期多头共振开多信号: {sym} (4h/1h/15m/5m/1m 全多)"
+            heading = "🔥 【五周期多头共振确认】做多开单信号！"
+            side_desc = "LONG (做多)"
+            guidance = "4h / 1h / 15m / 5m / 1m 五周期 EMA(5/10) 全部收盘多头共振！可按风控仓位顺势开多，入场后在 1h 图绘制上升防守线并由系统自动接管 1h 止损与 ATR 保本。"
+        else:
+            title = f"🔥 五周期空头共振开空信号: {sym} (4h/1h/15m/5m/1m 全空)"
+            heading = "🔥 【五周期空头共振确认】做空开单信号！"
+            side_desc = "SHORT (做空)"
+            guidance = "4h / 1h / 15m / 5m / 1m 五周期 EMA(5/10) 全部收盘空头共振！可按风控仓位顺势开空，入场后在 1h 图绘制下降防守线并由系统自动接管 1h 止损与 ATR 保本。"
 
-- **标的代码**: `BINANCE:{sym}.P`
-- **状态切换**: `{prev_regime or 'INIT'}` → `{regime}`
-- **当前市价**: `{price_str}`
-- **四周期方向**: `{tf_str}`
-- **流畅度指标**: `{smooth_str}`
-- **1h ATR(14) 波动**: `{atr_str}`
-- **ATR 自动保本预估**: `{be_str}`
-- **4h 资金费率**: `{fr_str}`
+        desp = f"""### {heading}
+
+- **交易标的**: `BINANCE:{sym}.P`
+- **信号方向**: `{side_desc}`
+- **触发条件**: `4h / 1h / 15m / 5m / 1m 五周期 EMA(5/10) 收盘同向共振 (不含 1d)`
+- **状态跃迁**: `{prev_state}` → `{curr_state}`
+- **最新 1m 收盘价**: `{price_str}` (`{close_1m_time}`)
+- **五周期结构**: {tf_summary}{atr_line}
 - **触发时间**: {now_str}
 
 ---
 > 🎯 **操作指引**:
 > {guidance}
 
-👉 **[点击打开 TradingView 15m 画线图表]({tv_link})**
+👉 **[打开 TradingView 15m 图表]({tv_15m_link})** | **[打开 1h 防守线图表]({tv_1h_link})**
 """
-            pending_notifications.append((sym, coin, regime, title, desp, detected_at, tv_link))
-
-        if state_dirty or not is_initialized:
-            state_store.data["initialized"] = True
-            state_store.data["active_resonance_symbols"] = sorted(all_symbols)
-            state_store.data["last_regimes"] = next_regimes
-            state_store.save()
-
-    sent_items: list[tuple[str, dict[str, Any], str, str, str]] = []
-    alerted_list: list[dict[str, Any]] = []
-    for sym, coin, regime, title, desp, detected_at, tv_link in pending_notifications:
+        event = {
+            "symbol": sym,
+            "direction": curr_state,
+            "prev_state": prev_state,
+            "price": bar_1m["close"],
+            "close_time": bar_1m["close_time"],
+            "timeframes": {
+                iv: {
+                    "direction": tf_results[iv]["direction"],
+                    "ema5": tf_results[iv]["ema5"],
+                    "ema10": tf_results[iv]["ema10"],
+                    "spread_pct": tf_results[iv]["spread_pct"],
+                }
+                for iv, _ in _FIVE_TF_RESONANCE_SPECS
+            },
+            "triggered_at": now_str,
+            "tv_link": tv_15m_link,
+        }
         if notifier.send_alert(title, desp):
-            sent_items.append((sym, coin, regime, detected_at, tv_link))
-            alerted_list.append(coin)
+            sent_items.append((sym, curr_state, now_str, tv_15m_link, event))
+            alerted_list.append(event)
+            logger.info(f"🔥 五周期共振开单信号已推送: {sym} [{curr_state}] @ {price_str}")
         else:
             if status is not None:
                 status["had_error"] = True
-            logger.warning(f"Server酱发送失败，保留 {sym} ({regime}) 待下轮重试。")
+            logger.warning(f"Server酱发送失败，保留 {sym} 五周期共振 [{curr_state}] 待下轮重试。")
 
     if sent_items:
         with state_store.transaction():
-            regimes_now = dict(state_store.data.get("last_regimes") or {})
+            states_now: dict[str, str] = {
+                str(k): str(v).upper()
+                for k, v in (state_store.data.get("five_tf_resonance_state") or {}).items()
+            }
             history_now = state_store.data.setdefault("history", {})
-            for sym, _coin, regime, detected_at, tv_link in sent_items:
-                regimes_now[sym] = regime
+            for sym, curr_state, triggered_at, tv_link, _event in sent_items:
+                states_now[sym] = curr_state
                 history_now[sym] = {
                     "symbol": sym,
-                    "regime": regime,
-                    "first_detected": detected_at,
-                    "last_notified_at": now_str,
-                    "last_notified_time": int(now_ts),
+                    "direction": curr_state,
+                    "last_notified_at": triggered_at,
+                    "last_notified_time": int(eval_ts),
                     "tv_link": tv_link,
                 }
-            state_store.data["initialized"] = True
-            state_store.data["active_resonance_symbols"] = sorted(all_symbols)
-            state_store.data["last_regimes"] = regimes_now
+            if not any_fetch_error:
+                state_store.data["five_tf_initialized"] = True
+            state_store.data["active_resonance_symbols"] = sorted(normalized_watchlist)
+            state_store.data["five_tf_resonance_state"] = states_now
             state_store.save()
 
     return alerted_list

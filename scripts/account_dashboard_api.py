@@ -155,7 +155,7 @@ def _accepts_gzip(headers: Any) -> bool:
 
 
 def _build_drawings_summary_payload(cache_path: Path, layout_id: str, now_ts: Optional[float] = None) -> dict[str, Any]:
-    """Read local TV drawings cache and summarize each symbol's latest valid 15m/1h trendlines."""
+    """Read local TV drawings cache and summarize each symbol's valid 15m/1h trendlines."""
     if not cache_path.is_file():
         return {"layout_id": layout_id, "updated_at": None, "drawings": {}}
     raw = json.loads(cache_path.read_text(encoding="utf-8"))
@@ -166,37 +166,50 @@ def _build_drawings_summary_payload(cache_path: Path, layout_id: str, now_ts: Op
         by_symbol = {}
     ts = now_ts if now_ts is not None else time.time()
 
-    def _pick_latest(lines: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    def _serialize_lines(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not lines:
-            return None
-        best = max(lines, key=lambda ln: (int(ln.get("server_update_time") or 0), int(ln.get("t2") or 0)))
-        p1 = float(best["p1"])
-        p2 = float(best["p2"])
-        slope = "DESC" if p2 < p1 else ("ASC" if p2 > p1 else "FLAT")
-        return {
-            "id": best["id"],
-            "interval": str(best.get("interval") or ""),
-            "t1": int(best["t1"]),
-            "p1": p1,
-            "t2": int(best["t2"]),
-            "p2": p2,
-            "slope": slope,
-            "dt1_str": str(best.get("dt1_str") or ""),
-            "dt2_str": str(best.get("dt2_str") or ""),
-            "server_update_time": best.get("server_update_time"),
-        }
+            return []
+        ordered = sorted(
+            lines,
+            key=lambda ln: (int(ln.get("server_update_time") or 0), int(ln.get("t2") or 0)),
+            reverse=True,
+        )
+        result: list[dict[str, Any]] = []
+        for ln in ordered:
+            p1 = float(ln["p1"])
+            p2 = float(ln["p2"])
+            slope = "DESC" if p2 < p1 else ("ASC" if p2 > p1 else "FLAT")
+            result.append({
+                "id": ln["id"],
+                "interval": str(ln.get("interval") or ""),
+                "t1": int(ln["t1"]),
+                "p1": p1,
+                "t2": int(ln["t2"]),
+                "p2": p2,
+                "slope": slope,
+                "dt1_str": str(ln.get("dt1_str") or ""),
+                "dt2_str": str(ln.get("dt2_str") or ""),
+                "server_update_time": ln.get("server_update_time"),
+            })
+        return result
 
     summarized: dict[str, dict[str, Any]] = {}
     for sym, lines in by_symbol.items():
         if not isinstance(sym, str) or not isinstance(lines, list):
             continue
-        valid_15m = [ln for ln in lines if isinstance(ln, dict) and is_valid_15m_trendline(ln, current_time=ts)]
-        valid_1h = [ln for ln in lines if isinstance(ln, dict) and is_valid_1h_trendline(ln, current_time=ts)]
+        valid_15m = _serialize_lines(
+            [ln for ln in lines if isinstance(ln, dict) and is_valid_15m_trendline(ln, current_time=ts)]
+        )
+        valid_1h = _serialize_lines(
+            [ln for ln in lines if isinstance(ln, dict) and is_valid_1h_trendline(ln, current_time=ts)]
+        )
         if not valid_15m and not valid_1h:
             continue
         summarized[sym.strip().upper()] = {
-            "line_15m": _pick_latest(valid_15m),
-            "line_1h": _pick_latest(valid_1h),
+            "line_15m": valid_15m[0] if valid_15m else None,
+            "line_1h": valid_1h[0] if valid_1h else None,
+            "lines_15m": valid_15m,
+            "lines_1h": valid_1h,
             "count_15m": len(valid_15m),
             "count_1h": len(valid_1h),
         }

@@ -608,11 +608,13 @@ def append_position_history(
 def default_resonance_state() -> dict[str, object]:
     """Return a fresh default resonance/regime state structure."""
     return {
-        "version": 2,
+        "version": 3,
         "initialized": False,
+        "five_tf_initialized": False,
         "last_updated": "",
         "active_resonance_symbols": [],
         "last_regimes": {},
+        "five_tf_resonance_state": {},
         "notified_breakout_keys": [],
         "notified_breakout_times": {},
         "history": {},

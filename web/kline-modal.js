@@ -333,7 +333,9 @@
     if (ctx.type === 'candidate' && ctx.candidate) {
       const c = ctx.candidate;
       const d = ctx.drawings && typeof ctx.drawings === 'object' ? ctx.drawings : null;
-      const dKey = d ? `${d.line_15m ? d.line_15m.id : ''}:${d.line_1h ? d.line_1h.id : ''}` : '';
+      const ids15 = d && Array.isArray(d.lines_15m) ? d.lines_15m.map((l) => (l && l.id) || '').join(',') : (d && d.line_15m ? d.line_15m.id : '');
+      const ids1h = d && Array.isArray(d.lines_1h) ? d.lines_1h.map((l) => (l && l.id) || '').join(',') : (d && d.line_1h ? d.line_1h.id : '');
+      const dKey = d ? `${ids15}|${ids1h}` : '';
       return `cand:${c.symbol || ''}:${c.regime || ''}:${c.atr_1h_pct || ''}:${c.atr_activation_pct || ''}:${c.adx_1h || ''}:${c.funding_rate_4h_pct || ''}:${dKey}`;
     }
     if (ctx.type === 'position' && ctx.position) {
@@ -414,8 +416,10 @@
       }
       if (ctx.drawings && typeof ctx.drawings === 'object') {
         const parts = [];
-        if (ctx.drawings.line_15m) parts.push('15m线');
-        if (ctx.drawings.line_1h) parts.push('1h线');
+        const n15 = Array.isArray(ctx.drawings.lines_15m) ? ctx.drawings.lines_15m.length : (ctx.drawings.line_15m ? 1 : 0);
+        const n1h = Array.isArray(ctx.drawings.lines_1h) ? ctx.drawings.lines_1h.length : (ctx.drawings.line_1h ? 1 : 0);
+        if (n15 > 0) parts.push(n15 > 1 ? `15m线×${n15}` : '15m线');
+        if (n1h > 0) parts.push(n1h > 1 ? `1h线×${n1h}` : '1h线');
         if (parts.length > 0) {
           badges.push(`<span class="modal-hud-badge font-mono text-[#f5c451]">TV ${escapeHtml(parts.join(' / '))}</span>`);
         }
@@ -526,21 +530,7 @@
     return tooltipRefs;
   }
 
-  function extractTrendlineOverlay(ctxData, activeInterval) {
-    if (!ctxData || typeof ctxData !== 'object') return null;
-    let tl = null;
-    let isCandidateEntry = false;
-    if (ctxData.type === 'position' && ctxData.position) {
-      tl = ctxData.position.trendline;
-    } else if (ctxData.type === 'candidate' && ctxData.drawings && typeof ctxData.drawings === 'object') {
-      const d = ctxData.drawings;
-      if (activeInterval === '1h') {
-        tl = d.line_1h || d.line_15m || null;
-      } else {
-        tl = d.line_15m || d.line_1h || null;
-      }
-      isCandidateEntry = true;
-    }
+  function parseSingleTrendlineOverlay(tl, isCandidateEntry) {
     if (!tl || typeof tl !== 'object') return null;
 
     let a = null;
@@ -568,12 +558,53 @@
     const normT = (t) => (t < 1e11 ? t * 1000 : t);
     const t1 = normT(a.t);
     const t2 = normT(b.t);
+    const ordered = t1 <= t2
+      ? { t1, p1: a.p, t2, p2: b.p }
+      : { t1: t2, p1: b.p, t2: t1, p2: a.p };
+    const slope = ordered.p2 < ordered.p1 ? 'DESC' : (ordered.p2 > ordered.p1 ? 'ASC' : 'FLAT');
     const rawInterval = String(tl.interval || '').trim().toUpperCase();
     const is1h = rawInterval === '60' || rawInterval === '60M' || rawInterval === '1H';
-    const intervalLabel = is1h ? '1h防守线' : (isCandidateEntry ? '15m入场线' : '15m兜底线');
-    return t1 <= t2
-      ? { t1, p1: a.p, t2, p2: b.p, is1h, intervalLabel }
-      : { t1: t2, p1: b.p, t2: t1, p2: a.p, is1h, intervalLabel };
+    let intervalLabel;
+    if (is1h) {
+      intervalLabel = isCandidateEntry
+        ? (slope === 'DESC' ? '1h下降线' : (slope === 'ASC' ? '1h上升线' : '1h趋势线'))
+        : '1h防守线';
+    } else if (isCandidateEntry) {
+      intervalLabel = slope === 'DESC' ? '15m下降线' : (slope === 'ASC' ? '15m上升线' : '15m入场线');
+    } else {
+      intervalLabel = '15m兜底线';
+    }
+    const strokeCol = is1h
+      ? '#f0b429'
+      : (isCandidateEntry && slope === 'ASC' ? '#c084fc' : '#60a5fa');
+    return { ...ordered, slope, is1h, intervalLabel, strokeCol };
+  }
+
+  function extractTrendlineOverlays(ctxData, activeInterval) {
+    if (!ctxData || typeof ctxData !== 'object') return [];
+    let rawLines = [];
+    let isCandidateEntry = false;
+    if (ctxData.type === 'position' && ctxData.position && ctxData.position.trendline) {
+      rawLines = [ctxData.position.trendline];
+    } else if (ctxData.type === 'candidate' && ctxData.drawings && typeof ctxData.drawings === 'object') {
+      const d = ctxData.drawings;
+      const list15 = Array.isArray(d.lines_15m) && d.lines_15m.length > 0
+        ? d.lines_15m
+        : (d.line_15m ? [d.line_15m] : []);
+      const list1h = Array.isArray(d.lines_1h) && d.lines_1h.length > 0
+        ? d.lines_1h
+        : (d.line_1h ? [d.line_1h] : []);
+      rawLines = activeInterval === '1h'
+        ? (list1h.length > 0 ? list1h : list15)
+        : (list15.length > 0 ? list15 : list1h);
+      isCandidateEntry = true;
+    }
+    const parsed = [];
+    for (let i = 0; i < rawLines.length; i += 1) {
+      const item = parseSingleTrendlineOverlay(rawLines[i], isCandidateEntry);
+      if (item) parsed.push(item);
+    }
+    return parsed;
   }
 
   function renderModalBaseChart(ctx, visibleCandles, w, h) {
@@ -770,12 +801,14 @@
     }
 
     if (modalContext && (modalCurrentInterval === '15m' || modalCurrentInterval === '1h')) {
-      const tl = extractTrendlineOverlay(modalContext, modalCurrentInterval);
-      if (tl) {
+      const overlays = extractTrendlineOverlays(modalContext, modalCurrentInterval);
+      const usedLabelYs = [];
+      for (let oi = 0; oi < overlays.length; oi += 1) {
+        const tl = overlays[oi];
         const lnP1 = Math.log(tl.p1);
         const lnP2 = Math.log(tl.p2);
         const dt = tl.t2 - tl.t1;
-        const strokeCol = tl.is1h ? '#f0b429' : '#60a5fa';
+        const strokeCol = tl.strokeCol || (tl.is1h ? '#f0b429' : '#60a5fa');
         ctx.save();
         ctx.setLineDash([5, 3]);
         ctx.strokeStyle = strokeCol;
@@ -808,8 +841,14 @@
             ctx.fillStyle = strokeCol;
             ctx.font = 'bold 10px "JetBrains Mono", "SF Mono", monospace';
             ctx.textAlign = 'right';
-            const clampedY = Math.max(12, Math.min(priceH - 6, lastVisY - 5));
-            ctx.fillText(`${tl.intervalLabel} ${formatCryptoPrice(lastVisProj)}`, Math.min(chartW - 6, lastVisX), clampedY);
+            let labelY = Math.max(12, Math.min(priceH - 6, lastVisY - 5));
+            for (let yi = 0; yi < usedLabelYs.length; yi += 1) {
+              if (Math.abs(labelY - usedLabelYs[yi]) < 12) {
+                labelY = labelY + 13 <= priceH - 6 ? labelY + 13 : Math.max(12, labelY - 13);
+              }
+            }
+            usedLabelYs.push(labelY);
+            ctx.fillText(`${tl.intervalLabel} ${formatCryptoPrice(lastVisProj)}`, Math.min(chartW - 6, lastVisX), labelY);
             ctx.textAlign = 'left';
           }
         }
@@ -1597,7 +1636,8 @@
     open: openTvModal,
     close: closeTvModal,
     setNavMeta,
-    extractTrendlineOverlay,
+    extractTrendlineOverlay: (ctxData, activeInterval) => extractTrendlineOverlays(ctxData, activeInterval)[0] || null,
+    extractTrendlineOverlays,
     computePositionActivationPrice,
     isOpen: () => Boolean(chartModal && chartModal.open),
     getVisibleBars: () => modalVisibleBars,

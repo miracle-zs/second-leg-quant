@@ -201,19 +201,42 @@
     };
   }
 
+  function getIntervalLines(symDrawings, intervalLabel) {
+    if (!symDrawings || typeof symDrawings !== 'object') return [];
+    const listKey = intervalLabel === '1h' ? 'lines_1h' : 'lines_15m';
+    const singleKey = intervalLabel === '1h' ? 'line_1h' : 'line_15m';
+    let lines = [];
+    if (Array.isArray(symDrawings[listKey]) && symDrawings[listKey].length > 0) {
+      lines = symDrawings[listKey].filter((ln) => ln && typeof ln === 'object');
+    } else if (symDrawings[singleKey] && typeof symDrawings[singleKey] === 'object') {
+      lines = [symDrawings[singleKey]];
+    }
+    if (lines.length <= 1) return lines;
+    const rank = { DESC: 0, ASC: 1, FLAT: 2 };
+    return lines.slice().sort((a, b) => {
+      const ra = rank[resolveDrawingSlope(a)] ?? 3;
+      const rb = rank[resolveDrawingSlope(b)] ?? 3;
+      if (ra !== rb) return ra - rb;
+      return (Number(b.server_update_time) || 0) - (Number(a.server_update_time) || 0);
+    });
+  }
+
   function buildDrawingChipHtml(line, intervalLabel, currentPrice, safeSym, safeTvSym, nowMs) {
     if (!line) {
       return `<span class="cockpit-tl-empty text-[11px] font-mono text-[#7f91a8]">${escapeHtml(intervalLabel)} 未画线</span>`;
     }
     const slope = resolveDrawingSlope(line);
     const slopeText = slope === 'DESC' ? '下降线' : (slope === 'ASC' ? '上升线' : '水平线');
-    const dotCol = intervalLabel === '1h' ? 'bg-[#f0b429]' : 'bg-[#60a5fa]';
+    const dotCol = intervalLabel === '1h'
+      ? 'bg-[#f0b429]'
+      : (slope === 'ASC' ? 'bg-[#c084fc]' : 'bg-[#60a5fa]');
+    const lineId = String(line.id || '');
     const proj = projectLogTrendlinePrice(line, nowMs);
     const dist = formatDrawingDistance(line, proj, currentPrice);
     let distHtml = '';
     let titleStr = `TV ${intervalLabel} ${slopeText}`;
     if (dist) {
-      distHtml = `<span class="cockpit-tl-dist ${dist.cls}" data-tl-interval="${escapeHtml(intervalLabel)}">${escapeHtml(dist.text)}</span>`;
+      distHtml = `<span class="cockpit-tl-dist ${dist.cls}" data-tl-interval="${escapeHtml(intervalLabel)}" data-tl-id="${escapeHtml(lineId)}">${escapeHtml(dist.text)}</span>`;
       titleStr += ` · 当前投影 $${formatCryptoPrice(proj)} (${dist.text})，点击看图`;
     }
     return `<button type="button" class="btn-preview-kline cockpit-tl-chip inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[3px] bg-[#151c27] hover:bg-[#1d2736] border border-[#283446] hover:border-[#3b4d66] text-[11px] font-mono tabular-nums text-[#f1f5f9] transition-colors" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="${escapeHtml(intervalLabel)}" title="${escapeHtml(titleStr)}">
@@ -221,6 +244,13 @@
       <span>${escapeHtml(intervalLabel)} ${escapeHtml(slopeText)}</span>
       ${distHtml}
     </button>`;
+  }
+
+  function buildDrawingGroupHtml(lines, intervalLabel, currentPrice, safeSym, safeTvSym, nowMs) {
+    if (!Array.isArray(lines) || lines.length === 0) {
+      return buildDrawingChipHtml(null, intervalLabel, currentPrice, safeSym, safeTvSym, nowMs);
+    }
+    return lines.map((ln) => buildDrawingChipHtml(ln, intervalLabel, currentPrice, safeSym, safeTvSym, nowMs)).join('');
   }
 
   function buildCockpitPositionStripHtml(positions, safeSym, safeTvSym) {
@@ -388,10 +418,10 @@
       const frCol = getFundingColorClass(c.funding_rate_4h_pct);
       const oiStr = isFiniteNum(c.open_interest_usd) ? formatBillionsOrMillions(c.open_interest_usd) : '--';
 
-      const line15m = symDrawings ? symDrawings.line_15m : null;
-      const line1h = symDrawings ? symDrawings.line_1h : null;
-      const tl15Html = buildDrawingChipHtml(line15m, '15m', c.price, safeSym, safeTvSym, tsNow);
-      const tl1hHtml = buildDrawingChipHtml(line1h, '1h', c.price, safeSym, safeTvSym, tsNow);
+      const lines15m = getIntervalLines(symDrawings, '15m');
+      const lines1h = getIntervalLines(symDrawings, '1h');
+      const tl15Html = buildDrawingGroupHtml(lines15m, '15m', c.price, safeSym, safeTvSym, tsNow);
+      const tl1hHtml = buildDrawingGroupHtml(lines1h, '1h', c.price, safeSym, safeTvSym, tsNow);
 
       return `<article class="cockpit-card ledger-frame ${spec.cardAccent} p-4 flex flex-col justify-between gap-3.5" data-cockpit-sym="${safeSym}">
         <div>
@@ -426,8 +456,8 @@
           </div>
 
           <div class="flex items-center justify-between gap-2 flex-wrap px-2.5 py-1.5 rounded-[4px] bg-[#0e131b] border border-[#1c2532]">
-            ${tl15Html}
-            ${tl1hHtml}
+            <div class="flex items-center gap-1.5 flex-wrap">${tl15Html}</div>
+            <div class="flex items-center gap-1.5 flex-wrap">${tl1hHtml}</div>
           </div>
         </div>
 
@@ -491,18 +521,24 @@
       setIfChanged(frEl, 'className', `cockpit-fr ${getFundingColorClass(c.funding_rate_4h_pct)}`);
     }
     if (drawings && isFiniteNum(c.price) && Number(c.price) > 0) {
-      const updateDist = (intervalLabel, line) => {
-        if (!line) return;
-        const distEl = card.querySelector(`.cockpit-tl-dist[data-tl-interval="${intervalLabel}"]`);
-        if (!distEl) return;
-        const proj = projectLogTrendlinePrice(line, nowMs);
-        const dist = formatDrawingDistance(line, proj, c.price);
-        if (!dist) return;
-        setIfChanged(distEl, 'textContent', dist.text);
-        setIfChanged(distEl, 'className', `cockpit-tl-dist ${dist.cls}`);
+      const updateGroupDist = (intervalLabel) => {
+        const lines = getIntervalLines(drawings, intervalLabel);
+        for (let i = 0; i < lines.length; i += 1) {
+          const line = lines[i];
+          const lineId = String(line.id || '');
+          const distEl = lineId
+            ? card.querySelector(`.cockpit-tl-dist[data-tl-interval="${intervalLabel}"][data-tl-id="${lineId}"]`)
+            : card.querySelector(`.cockpit-tl-dist[data-tl-interval="${intervalLabel}"]`);
+          if (!distEl) continue;
+          const proj = projectLogTrendlinePrice(line, nowMs);
+          const dist = formatDrawingDistance(line, proj, c.price);
+          if (!dist) continue;
+          setIfChanged(distEl, 'textContent', dist.text);
+          setIfChanged(distEl, 'className', `cockpit-tl-dist ${dist.cls}`);
+        }
       };
-      updateDist('15m', drawings.line_15m);
-      updateDist('1h', drawings.line_1h);
+      updateGroupDist('15m');
+      updateGroupDist('1h');
     }
   }
 

@@ -4,7 +4,7 @@
 -------------------------------------------------------
 1. 扫描核心白名单观察池 (BTC/ETH/ZEC 多周期趋势、流畅度与 1h ATR)
 2. 更新账户数据分析引擎与量化风控指标 (SQLite)
-3. 执行多空双向风控评测 (趋势切换 / 15m突破 / 1h破线止损 / ATR移动保本)
+3. 执行多空双向开单与风控评测 (五周期共振 / 15m突破 / 1h破线止损 / ATR移动保本)
 """
 
 import argparse
@@ -102,7 +102,7 @@ def main() -> None:
     if not args.refresh_only:
         steps.append(
             (
-                "执行双向风控与四重预警评测 (15m入场/1h风控/ATR保本)",
+                "执行双向开单与风控预警评测 (五周期共振/15m突破/1h止损/ATR保本)",
                 # trade_alert_daemon.py reads COIN_DATABASE from child_env (no --database CLI flag).
                 [sys.executable, "scripts/trade_alert_daemon.py", "--check-once"],
             )

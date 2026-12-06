@@ -480,6 +480,216 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(alerts, [])
         mock_send.assert_not_called()
 
+    def test_five_tf_resonance_long_short_edge_trigger_no_cooldown_and_no_1d(self) -> None:
+        state_store = tad.ResonanceStateStore(self.db_path)
+        # Simulate migrated legacy DB where old `initialized=True` is set, but `five_tf_initialized` is False.
+        with state_store.transaction():
+            state_store.data["initialized"] = True
+            state_store.save()
+
+        step_map = {"4h": 14400, "1h": 3600, "15m": 900, "5m": 300, "1m": 60}
+        bull_closes = [100.0 + i * 1.2 for i in range(40)]
+        bear_closes = [200.0 - i * 1.2 for i in range(40)]
+        flat_closes = [150.0] * 40
+        series_by_dir = {"BULL": bull_closes, "BEAR": bear_closes, "NEUTRAL": flat_closes}
+
+        current_dirs: dict[str, dict[str, str]] = {
+            "BTCUSDT": {"4h": "BULL", "1h": "BULL", "15m": "BULL", "5m": "BULL", "1m": "BULL"},
+            "ETHUSDT": {"4h": "BEAR", "1h": "BEAR", "15m": "BEAR", "5m": "BEAR", "1m": "NEUTRAL"},
+        }
+        fetched_intervals: list[str] = []
+        base_ts = 1_796_540_400.0  # Exact hour boundary
+
+        def make_fetcher(now_val: float):
+            def _fetch(sym: str, iv: str, _limit: int) -> list[dict[str, float | int | bool | str]]:
+                if iv == "1d":
+                    raise AssertionError("1d timeframe must NEVER be queried for 5-TF resonance alerts")
+                fetched_intervals.append(iv)
+                step = step_map[iv]
+                bucket = int(now_val // step) * step
+                closes = series_by_dir[current_dirs[sym][iv]]
+                start_ts = bucket - len(closes) * step
+                return _make_ohlc_bars(closes, start_ts=start_ts, step_sec=step)
+            return _fetch
+
+        # 1. Cold start: BTCUSDT is already 5-TF BULL, ETHUSDT is NONE -> must record baseline silently (0 alerts)
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            cold_alerts = arc.check_feature_1_resonance(
+                self.notifier,
+                state_store,
+                watchlist=["BTCUSDT", "ETHUSDT"],
+                now_ts=base_ts + 10,
+                candle_fetcher=make_fetcher(base_ts + 10),
+                cold_start=True,
+            )
+        self.assertEqual(cold_alerts, [])
+        mock_send.assert_not_called()
+        self.assertNotIn("1d", fetched_intervals)
+        self.assertTrue(state_store.data["five_tf_initialized"])
+        self.assertEqual(state_store.data["five_tf_resonance_state"], {"BTCUSDT": "LONG", "ETHUSDT": "NONE"})
+
+        # 2. Next minute: BTCUSDT stays LONG (no re-alert); ETHUSDT 1m turns BEAR -> fires SHORT entry alert!
+        current_dirs["ETHUSDT"]["1m"] = "BEAR"
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            alerts_m2 = arc.check_feature_1_resonance(
+                self.notifier,
+                state_store,
+                watchlist=["BTCUSDT", "ETHUSDT"],
+                now_ts=base_ts + 70,
+                candle_fetcher=make_fetcher(base_ts + 70),
+            )
+        self.assertEqual(len(alerts_m2), 1)
+        self.assertEqual(alerts_m2[0]["symbol"], "ETHUSDT")
+        self.assertEqual(alerts_m2[0]["direction"], "SHORT")
+        self.assertIn("五周期空头共振", mock_send.call_args[0][0])
+
+        # 3. Minute 3: BTCUSDT 1m breaks to NEUTRAL -> state becomes NONE (no alert)
+        current_dirs["BTCUSDT"]["1m"] = "NEUTRAL"
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            alerts_m3 = arc.check_feature_1_resonance(
+                self.notifier,
+                state_store,
+                watchlist=["BTCUSDT", "ETHUSDT"],
+                now_ts=base_ts + 130,
+                candle_fetcher=make_fetcher(base_ts + 130),
+            )
+        self.assertEqual(alerts_m3, [])
+        mock_send.assert_not_called()
+        self.assertEqual(state_store.data["five_tf_resonance_state"]["BTCUSDT"], "NONE")
+
+        # 4. Minute 4: BTCUSDT 1m flips back to BULL -> zero cooldown, alerts LONG immediately!
+        #    First simulate send_alert failure (must NOT advance state), then succeed on retry.
+        current_dirs["BTCUSDT"]["1m"] = "BULL"
+        f1_status: dict[str, object] = {}
+        with patch.object(self.notifier, "send_alert", return_value=False):
+            alerts_fail = arc.check_feature_1_resonance(
+                self.notifier,
+                state_store,
+                watchlist=["BTCUSDT", "ETHUSDT"],
+                now_ts=base_ts + 190,
+                candle_fetcher=make_fetcher(base_ts + 190),
+                status=f1_status,
+            )
+        self.assertEqual(alerts_fail, [])
+        self.assertTrue(f1_status.get("had_error"))
+        self.assertEqual(state_store.data["five_tf_resonance_state"]["BTCUSDT"], "NONE")
+
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            alerts_m4 = arc.check_feature_1_resonance(
+                self.notifier,
+                state_store,
+                watchlist=["BTCUSDT", "ETHUSDT"],
+                now_ts=base_ts + 200,
+                candle_fetcher=make_fetcher(base_ts + 200),
+            )
+        self.assertEqual(len(alerts_m4), 1)
+        self.assertEqual(alerts_m4[0]["symbol"], "BTCUSDT")
+        self.assertEqual(alerts_m4[0]["direction"], "LONG")
+        self.assertIn("五周期多头共振", mock_send.call_args[0][0])
+
+    def test_five_tf_resonance_short_circuit_cache_and_error_isolation(self) -> None:
+        state_store = tad.ResonanceStateStore(self.db_path)
+        step_map = {"4h": 14400, "1h": 3600, "15m": 900, "5m": 300, "1m": 60}
+        bull_closes = [100.0 + i * 1.2 for i in range(40)]
+        bear_closes = [200.0 - i * 1.2 for i in range(40)]
+        series_by_dir = {"BULL": bull_closes, "BEAR": bear_closes}
+
+        # BTCUSDT disagrees at 1h (4h=BULL, 1h=BEAR) -> MUST short-circuit and skip 15m/5m/1m!
+        # ZECUSDT aligns across all 5 TFs -> caches 4h/1h/15m/5m across consecutive minutes inside same 5m bucket.
+        dirs = {
+            "BTCUSDT": {"4h": "BULL", "1h": "BEAR", "15m": "BULL", "5m": "BULL", "1m": "BULL"},
+            "ZECUSDT": {"4h": "BULL", "1h": "BULL", "15m": "BULL", "5m": "BULL", "1m": "BULL"},
+        }
+        calls: list[tuple[str, str]] = []
+        tf_cache: dict[tuple[str, str], dict[str, object]] = {}
+        base_ts = 1_796_540_400.0  # Exact 4h/1h/15m/5m/1m alignment
+
+        def make_fetcher(now_val: float, *, fail_zec: bool = False):
+            def _fetch(sym: str, iv: str, _limit: int):
+                calls.append((sym, iv))
+                if fail_zec and sym == "ZECUSDT":
+                    raise bc.BinanceAPIError("transient error", code="NETWORK_ERROR")
+                step = step_map[iv]
+                bucket = int(now_val // step) * step
+                closes = series_by_dir[dirs[sym][iv]]
+                return _make_ohlc_bars(closes, start_ts=bucket - len(closes) * step, step_sec=step)
+            return _fetch
+
+        with patch.object(self.notifier, "send_alert", return_value=True):
+            alerts1 = arc.check_feature_1_resonance(
+                self.notifier,
+                state_store,
+                watchlist=["BTCUSDT", "ZECUSDT"],
+                now_ts=base_ts + 10,
+                tf_trend_cache=tf_cache,
+                candle_fetcher=make_fetcher(base_ts + 10),
+                cold_start=False,
+            )
+        self.assertEqual([a["symbol"] for a in alerts1], ["ZECUSDT"])
+        btc_calls_1 = [iv for s, iv in calls if s == "BTCUSDT"]
+        self.assertEqual(btc_calls_1, ["4h", "1h"])  # Short-circuited before 15m/5m/1m!
+
+        # Next minute (+70s, still inside same 5m/15m/1h/4h bucket): ONLY ZECUSDT 1m should be fetched!
+        calls.clear()
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            alerts2 = arc.check_feature_1_resonance(
+                self.notifier,
+                state_store,
+                watchlist=["BTCUSDT", "ZECUSDT"],
+                now_ts=base_ts + 70,
+                tf_trend_cache=tf_cache,
+                candle_fetcher=make_fetcher(base_ts + 70),
+                cold_start=False,
+            )
+        self.assertEqual(alerts2, [])
+        mock_send.assert_not_called()
+        self.assertEqual(calls, [("ZECUSDT", "1m")])
+
+        # Transient API error on ZECUSDT must preserve persisted "LONG" state (no false NONE reset!)
+        err_status: dict[str, object] = {}
+        arc.check_feature_1_resonance(
+            self.notifier,
+            state_store,
+            watchlist=["BTCUSDT", "ZECUSDT"],
+            now_ts=base_ts + 130,
+            tf_trend_cache=tf_cache,
+            candle_fetcher=make_fetcher(base_ts + 130, fail_zec=True),
+            status=err_status,
+        )
+        self.assertTrue(err_status.get("had_error"))
+        self.assertEqual(state_store.data["five_tf_resonance_state"]["ZECUSDT"], "LONG")
+
+    def test_daemon_1m_cadence_runs_feature_1_once_per_minute(self) -> None:
+        cfg = {
+            "database_path": str(self.db_path),
+            "watchlist_symbols": ["BTCUSDT", "ETHUSDT", "ZECUSDT"],
+            "tradingview_layout_id": "ig0LuDL8",
+            "atr_cfg": config.get_atr_trailing_config(),
+        }
+        daemon = tad.TradeAlertDaemon(cfg, dry_run=True)
+        base_1m = 1_796_540_400.0 + 180.0  # HH:03:00 (not 15m/1h boundary)
+
+        with patch.object(tad, "check_feature_1_resonance", return_value=[]) as mock_f1, patch.object(
+            tad, "check_feature_2_breakout", return_value=[]
+        ), patch.object(tad, "check_feature_3_stop_loss", return_value=[]), patch.object(
+            tad, "check_feature_4_trailing_stops", return_value=[]
+        ):
+            # At HH:03:04 (< 6s) -> skip 1m check
+            daemon.run_iteration(now=base_1m + 4)
+            self.assertEqual(mock_f1.call_count, 0)
+
+            # At HH:03:08 (>= 6s) -> runs once for HH:03
+            daemon.run_iteration(now=base_1m + 8)
+            self.assertEqual(mock_f1.call_count, 1)
+
+            # At HH:03:20 (same 1m bucket) -> does NOT re-run
+            daemon.run_iteration(now=base_1m + 20)
+            self.assertEqual(mock_f1.call_count, 1)
+
+            # At HH:04:08 (next 1m bucket) -> runs again
+            daemon.run_iteration(now=base_1m + 68)
+            self.assertEqual(mock_f1.call_count, 2)
+
 
 class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
     def test_drawdown_never_exceeds_100pct_after_deposit_and_loss(self) -> None:
@@ -524,8 +734,10 @@ class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
             self.assertEqual(btc["count_1h"], 1)
             self.assertEqual(btc["line_15m"]["id"], "L15_NEW")
             self.assertEqual(btc["line_15m"]["slope"], "DESC")
+            self.assertEqual([ln["id"] for ln in btc["lines_15m"]], ["L15_NEW", "L15_OLD"])
             self.assertEqual(btc["line_1h"]["id"], "L60_1")
             self.assertEqual(btc["line_1h"]["slope"], "ASC")
+            self.assertEqual([ln["id"] for ln in btc["lines_1h"]], ["L60_1"])
 
     def test_v4_html_shells_and_js_runtime_in_node(self) -> None:
         index_html = (ROOT_DIR / "web" / "index.html").read_text(encoding="utf-8")
@@ -680,9 +892,16 @@ const positions = [
 const posMap = new Map([['ETHUSDT', positions]]);
 const nowMs = 1795500000000;
 const btcDrawings = {
-  line_15m: { id: 'D15', interval: '15', slope: 'DESC', t1: 1795490000, p1: 102000, t2: 1795500000, p2: 101000 },
-  line_1h: { id: 'D60', interval: '60', slope: 'ASC', t1: 1795460000, p1: 98000, t2: 1795500000, p2: 99000 },
-  count_15m: 1,
+  line_15m: { id: 'D15_ASC', interval: '15', slope: 'ASC', t1: 1795490000, p1: 97000, t2: 1795500000, p2: 98500, server_update_time: 1795500000 },
+  lines_15m: [
+    { id: 'D15_ASC', interval: '15', slope: 'ASC', t1: 1795490000, p1: 97000, t2: 1795500000, p2: 98500, server_update_time: 1795500000 },
+    { id: 'D15_DESC', interval: '15', slope: 'DESC', t1: 1795490000, p1: 102000, t2: 1795500000, p2: 101000, server_update_time: 1795499000 },
+  ],
+  line_1h: { id: 'D60', interval: '60', slope: 'ASC', t1: 1795460000, p1: 98000, t2: 1795500000, p2: 99000, server_update_time: 1795499500 },
+  lines_1h: [
+    { id: 'D60', interval: '60', slope: 'ASC', t1: 1795460000, p1: 98000, t2: 1795500000, p2: 99000, server_update_time: 1795499500 },
+  ],
+  count_15m: 2,
   count_1h: 1,
 };
 const drawMap = new Map([['BTCUSDT', btcDrawings]]);
@@ -690,13 +909,14 @@ R.renderCockpitCards(cockpitEl, sample, posMap, drawMap, nowMs);
 assert.ok(cockpitEl.innerHTML.includes('BTC'));
 assert.ok(cockpitEl.innerHTML.includes('+1.8%→+0.4%'));
 assert.ok(cockpitEl.innerHTML.includes('TV 1h'));
-assert.ok(cockpitEl.innerHTML.includes('15m 下降线'), 'Expected 15m TV drawing chip on BTC card');
+assert.ok(cockpitEl.innerHTML.includes('15m 下降线'), 'Expected 15m descending TV drawing chip on BTC card');
+assert.ok(cockpitEl.innerHTML.includes('15m 上升线'), 'Expected 15m ascending TV drawing chip on BTC card simultaneously');
 assert.ok(cockpitEl.innerHTML.includes('1h 上升线'), 'Expected 1h TV drawing chip on BTC card');
 assert.ok(cockpitEl.innerHTML.includes('15m 未画线'), 'Expected unsynced placeholder on ETH/ZEC cards');
 assert.ok(cockpitEl.innerHTML.includes('1h风控图'), 'Expected embedded position strip with 1h风控图 in ETH cockpit card');
 assert.ok(cockpitEl.innerHTML.includes('1h巡检'), 'Expected 1h defense badge in cockpit position strip');
 
-// Verify cockpit summary badge & live price flash + live trendline distance update
+// Verify cockpit summary badge & live price flash + live multi-trendline distance update
 const summaryEl = makeEl();
 R.renderWatchlistPositionSummary(summaryEl, positions);
 assert.ok(summaryEl.innerHTML.includes('1 持仓') && summaryEl.innerHTML.includes('ETH'));
@@ -704,11 +924,13 @@ R.renderWatchlistPositionSummary(summaryEl, []);
 assert.ok(summaryEl.innerHTML.includes('当前空仓'));
 
 const flashPriceEl = makeEl();
-const dist15El = makeEl();
+const dist15DescEl = makeEl();
+const dist15AscEl = makeEl();
 const fakeCard = {
   querySelector: (sel) => {
     if (sel === '.cockpit-price') return flashPriceEl;
-    if (sel === '.cockpit-tl-dist[data-tl-interval="15m"]') return dist15El;
+    if (sel === '.cockpit-tl-dist[data-tl-interval="15m"][data-tl-id="D15_DESC"]') return dist15DescEl;
+    if (sel === '.cockpit-tl-dist[data-tl-interval="15m"][data-tl-id="D15_ASC"]') return dist15AscEl;
     return null;
   },
 };
@@ -717,20 +939,22 @@ R.syncCockpitCardPrice(fakeContainer, sample[0], {
   animatePrice: true, prevPrice: 99000, prefersReducedMotion: false, drawings: btcDrawings, nowMs,
 });
 assert.strictEqual(flashPriceEl.classList.contains('price-flash-up'), true, 'Expected price-flash-up on cockpit card price increase');
-assert.strictEqual(dist15El.textContent, '距 +1.0%', 'Expected live 15m trendline distance update');
+assert.strictEqual(dist15DescEl.textContent, '距 +1.0%', 'Expected live 15m descending trendline distance update');
+assert.strictEqual(dist15AscEl.textContent, '距 -1.5%', 'Expected live 15m ascending trendline distance update');
 const crossedCardHtml = makeEl();
 const zecCrossed = new Map([['ZECUSDT', { line_15m: { id: 'Z15', interval: '15', slope: 'DESC', t1: 1795490000, p1: 42, t2: 1795500000, p2: 40 }, line_1h: null }]]);
 R.renderCockpitCards(crossedCardHtml, [sample[2]], null, zecCrossed, nowMs);
 assert.ok(crossedCardHtml.innerHTML.includes('已穿 +5.9%'), 'Expected 已穿 label when price broke above descending line');
 
-// 2. Test kline-modal.js flat trendline overlay (position & candidate), ATR target price, v4.0 HUD, and single-fetch initialInterval
+// 2. Test kline-modal.js flat trendline overlay (position & multi-line candidate), ATR target price, v4.0 HUD, and single-fetch initialInterval
 const KM = sandbox.SecondLegKlineModal;
 const tl1h = KM.extractTrendlineOverlay({ type: 'position', position: positions[0] }, '1h');
 assert.ok(tl1h && tl1h.is1h === true && tl1h.intervalLabel === '1h防守线' && tl1h.p1 === 3260 && tl1h.p2 === 3220, 'Expected flat 1h trendline to parse');
-const candTl15 = KM.extractTrendlineOverlay({ type: 'candidate', candidate: sample[0], drawings: btcDrawings }, '15m');
-assert.ok(candTl15 && candTl15.is1h === false && candTl15.intervalLabel === '15m入场线', 'Expected candidate 15m entry line to parse');
+const candTls15 = KM.extractTrendlineOverlays({ type: 'candidate', candidate: sample[0], drawings: btcDrawings }, '15m');
+assert.strictEqual(candTls15.length, 2, 'Expected both 15m ascending and descending lines for candidate overlay');
+assert.ok(candTls15.some(t => t.intervalLabel === '15m上升线') && candTls15.some(t => t.intervalLabel === '15m下降线'), 'Expected distinct 15m slope labels');
 const candTl1h = KM.extractTrendlineOverlay({ type: 'candidate', candidate: sample[0], drawings: btcDrawings }, '1h');
-assert.ok(candTl1h && candTl1h.is1h === true && candTl1h.intervalLabel === '1h防守线', 'Expected candidate 1h defense line to parse');
+assert.ok(candTl1h && candTl1h.is1h === true && candTl1h.intervalLabel === '1h上升线', 'Expected candidate 1h line to parse');
 const tl15m = KM.extractTrendlineOverlay({
   type: 'position',
   position: { trendline: { id: 'L15', interval: '15', t1: 1795400000, p1: 100, t2: 1795403600, p2: 102 } },
@@ -744,7 +968,7 @@ assert.strictEqual(KM.getCurrentInterval(), '1h');
 assert.strictEqual(fetchedUrls.length, 1, 'Expected single fetch when opening modal with initialInterval=1h');
 assert.ok(fetchedUrls[0].includes('interval=1h'), 'Expected direct 1h klines fetch');
 const candHud = getEl('modal-hud-context').innerHTML;
-assert.ok(candHud.includes('流畅多头') && candHud.includes('1h ATR 0.60%') && candHud.includes('ADX 28.4') && candHud.includes('TV 15m线 / 1h线'), 'Expected v4.0 candidate HUD with TV drawings badge');
+assert.ok(candHud.includes('流畅多头') && candHud.includes('1h ATR 0.60%') && candHud.includes('ADX 28.4') && candHud.includes('TV 15m线×2 / 1h线'), 'Expected v4.0 candidate HUD with multi-line TV drawings badge');
 assert.ok(!candHud.includes('市值') && !candHud.includes('换手'), 'Must not show v3.5 micro-cap HUD fields');
 
 KM.open('ETHUSDT', 'BINANCE:ETHUSDT.P', null, { type: 'position', position: positions[0] }, { interval: '1h' });
