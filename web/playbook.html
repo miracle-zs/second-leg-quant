@@ -198,15 +198,15 @@
               <div class="step-spine pl-5 font-sans">
                 <span class="w-2.5 h-2.5 rounded-full bg-[#f25565] border-2 border-[#0b0e13] absolute left-0 top-1 z-10" aria-hidden="true"></span>
                 <div class="text-xs font-bold font-mono text-[#f8717e]">持仓风控 01</div>
-                <div class="text-[11px] text-[#7f91a8] mt-0.5 whitespace-nowrap">每 <span class="font-mono">1h</span> 整点</div>
+                <div class="text-[11px] text-[#7f91a8] mt-0.5 whitespace-nowrap"><span class="font-mono">15m</span> 警戒 / <span class="font-mono">1h</span> 强离场</div>
               </div>
               <div class="space-y-1">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <h3 class="text-sm font-semibold text-[#f1f5f9]">1h 趋势防守线破位硬止损</h3>
-                  <span class="font-sans text-[11px] text-[#9fb0c5]">1h 优先 / 15m 兜底</span>
+                  <h3 class="text-sm font-semibold text-[#f1f5f9]">对称双级风控（非同向 + 收回线内）</h3>
+                  <span class="font-sans text-[11px] text-[#9fb0c5]">15m 提醒 · 1h 硬离场</span>
                 </div>
                 <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[66ch]">
-                  入场后在 1h 图补画防守线（未补画前自动沿用有效 15m 线兜底）。每小时整点 1h 收盘多单跌破或空单上穿即推送止损警报，过滤 15m 毛刺。
+                  <strong>15m 收盘警戒</strong>：持仓周期 <code>15m</code> 破坏同向，或 <code>15m</code> 收盘重新收回趋势线内（假破位）即发黄色警戒；<strong>1h 整点强离场</strong>：<code>1h</code> 破坏同向发强烈离场警报，<code>1h</code> 收盘破防守线无条件硬止损。
                 </p>
               </div>
             </li>

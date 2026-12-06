@@ -1029,6 +1029,369 @@ def check_feature_2_breakout(
     return breakout_alerts
 
 
+def check_position_trend_misalignment(
+    notifier: ServerChanNotifier,
+    pos_store: PositionStore,
+    interval: str,
+    layout_id: str = DEFAULT_TV_LAYOUT_ID,
+    *,
+    now_ts: Optional[float] = None,
+    tf_trend_cache: Optional[dict[tuple[str, str], dict[str, Any]]] = None,
+    candle_fetcher: Optional[Callable[[str, str, int], Sequence[Mapping[str, Any]]]] = None,
+    status: Optional[Dict[str, Any]] = None,
+) -> List[dict]:
+    """
+    信号 A 对称持仓风控（15m / 1h 趋势非同向预警）:
+    针对活跃持仓校验对应周期已收盘 EMA(5/10) 趋势方向是否与持仓方向一致（LONG 需 BULL / SHORT 需 BEAR）：
+    - 15m 非同向 → 发送「⚠️ 15m 趋势非同向提醒」（短线转弱，提示减仓/警惕）
+    - 1h 非同向 → 发送「🚨 1h 趋势非同向强烈离场警报」（核心结构破坏，提示离场）
+    采用边缘去重：每次破坏同向仅推送一次；一旦重新恢复同向自动重置，再次破坏时重新提醒。
+    """
+    if interval not in ("15m", "1h"):
+        raise ValueError(f"Unsupported trend-misalignment interval: {interval!r}")
+
+    open_positions = [dict(p) for p in pos_store.get_open_positions()]
+    if not open_positions:
+        return []
+
+    step_sec = 900 if interval == "15m" else 3600
+    flag_key = "trend_15m_misaligned_notified" if interval == "15m" else "trend_1h_misaligned_notified"
+    eval_ts = float(now_ts) if now_ts is not None else time.time()
+    bucket_ts = int(eval_ts // step_sec) * step_sec
+    cache = tf_trend_cache if tf_trend_cache is not None else {}
+    fetch_candles = (
+        candle_fetcher
+        if candle_fetcher is not None
+        else (lambda s, iv, lim: get_closed_candles(s, interval=iv, limit=lim, allow_empty=False))
+    )
+
+    trend_by_sym: dict[str, dict[str, Any]] = {}
+    for pos in open_positions:
+        sym = normalize_futures_symbol(pos["symbol"])
+        if not sym or sym in trend_by_sym:
+            continue
+        cache_key = (sym, interval)
+        cached = cache.get(cache_key)
+        if cached is not None and cached["bucket"] == bucket_ts:
+            trend_by_sym[sym] = cached
+            continue
+        try:
+            bars = fetch_candles(sym, interval, _FIVE_TF_KLINE_LIMIT)
+        except (BinanceAPIError, HttpError, TimeoutError, OSError) as e:
+            logger.warning(f"持仓 {interval} 趋势风控拉取 {sym} K线失败: {e}")
+            if status is not None:
+                status["had_error"] = True
+            continue
+        if not bars:
+            if status is not None:
+                status["had_error"] = True
+            continue
+        direction, ema5, ema10, spread_pct = scanner.evaluate_timeframe_trend(
+            bars, fast=5, slow=10, neutral_band_pct=0.03
+        )
+        last_bar = bars[-1]
+        open_time = int(last_bar["open_time"])
+        close_time = int(last_bar["close_time"])
+        entry = {
+            "bucket": bucket_ts,
+            "direction": direction,
+            "ema5": ema5,
+            "ema10": ema10,
+            "spread_pct": spread_pct,
+            "close": float(last_bar["close"]),
+            "open_time": open_time,
+            "close_time": close_time,
+        }
+        if open_time >= bucket_ts - step_sec:
+            cache[cache_key] = entry
+        trend_by_sym[sym] = entry
+
+    recovered_keys: set[tuple[str, str]] = set()
+    pending_alerts: list[tuple[tuple[str, str], str, str, dict[str, Any]]] = []
+    dir_cn_map = {"BULL": "多头 (BULL)", "BEAR": "空头 (BEAR)", "NEUTRAL": "震荡中性 (NEUTRAL)"}
+
+    for pos in open_positions:
+        sym = normalize_futures_symbol(pos["symbol"])
+        side = normalize_position_side(pos.get("side"))
+        pos_key = (sym, side)
+        tf_info = trend_by_sym.get(sym)
+        if tf_info is None:
+            continue
+
+        expected_dir = "BULL" if side == "LONG" else "BEAR"
+        actual_dir = str(tf_info["direction"]).upper()
+        already_notified = bool(pos.get(flag_key, False))
+
+        if actual_dir == expected_dir:
+            if already_notified:
+                recovered_keys.add(pos_key)
+            continue
+
+        if already_notified:
+            continue
+
+        entry_price = float(pos["entry_price"])
+        close_price = float(tf_info["close"])
+        dir_sign = 1.0 if side == "LONG" else -1.0
+        pnl_pct = ((close_price - entry_price) * dir_sign / entry_price) * 100.0 if entry_price > 0 else 0.0
+        sp = tf_info["spread_pct"]
+        sp_str = f"{sp:+.2f}%" if sp is not None else "--"
+        close_time_str = get_beijing_time_str(float(tf_info["close_time"]))
+        tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
+        tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
+        side_cn = "多单 (LONG)" if side == "LONG" else "空单 (SHORT)"
+        dir_cn = dir_cn_map.get(actual_dir, actual_dir)
+
+        if interval == "15m":
+            title = f"⚠️ 【15m 趋势非同向提醒】{sym} [{side}] 15m 转为{dir_cn.split()[0]}"
+            heading = "⚠️ 【15m 趋势破坏同向】短线转弱警戒！"
+            guidance = (
+                f"当前持仓为 **{side_cn}**，但 15m 收盘 EMA(5/10) 已不再顺势（转为 `{dir_cn}`）。"
+                "建议留意主动减仓或收紧保护，并重点盯紧 1h 走势与防守线。"
+            )
+        else:
+            title = f"🚨 【1h 趋势非同向离场警报】{sym} [{side}] 1h 转为{dir_cn.split()[0]}"
+            heading = "🚨 【1h 趋势结构破坏】强烈离场警报！"
+            guidance = (
+                f"当前持仓为 **{side_cn}**，1h 核心周期 EMA(5/10) 已破坏同向（转为 `{dir_cn}`）。"
+                "五周期共振核心依据已失效，建议果断止损或止盈离场，切勿硬扛！"
+            )
+
+        desp = f"""### {heading}
+
+- **持仓标的**: `{sym}` · **{side_cn}**
+- **异常周期**: `{interval}` (已确认收盘)
+- **当前趋势**: `{dir_cn}` (EMA5/EMA10 偏离 `{sp_str}`)
+- **开仓均价**: `${format_alert_price(entry_price)}`
+- **{interval} 收盘价**: `${format_alert_price(close_price)}`
+- **持仓盈亏**: `{pnl_pct:+.2f}%`
+- **收盘时间**: {close_time_str}
+
+---
+> 🛡️ **风控指引**:
+> {guidance}
+
+👉 **[查看 15m 图表]({tv_15m_link})** | **[查看 1h 图表]({tv_1h_link})**
+"""
+        event = {
+            "symbol": sym,
+            "side": side,
+            "interval": interval,
+            "expected_dir": expected_dir,
+            "actual_dir": actual_dir,
+            "close_price": close_price,
+            "pnl_pct": round(pnl_pct, 2),
+        }
+        pending_alerts.append((pos_key, title, desp, event))
+
+    notified_keys: set[tuple[str, str]] = set()
+    alerted: list[dict[str, Any]] = []
+    for pos_key, title, desp, event in pending_alerts:
+        if notifier.send_alert(title, desp):
+            notified_keys.add(pos_key)
+            alerted.append(event)
+            logger.warning(
+                f"{'🚨' if interval == '1h' else '⚠️'} 持仓 {event['symbol']} [{event['side']}] "
+                f"{interval} 趋势非同向 ({event['actual_dir']}) 警报已发送！"
+            )
+        elif status is not None:
+            status["had_error"] = True
+
+    if recovered_keys or notified_keys:
+        with pos_store.transaction():
+            changed = False
+            for p in pos_store.get_open_positions():
+                p_key = (normalize_futures_symbol(p["symbol"]), normalize_position_side(p.get("side")))
+                if p_key in notified_keys:
+                    p[flag_key] = True
+                    changed = True
+                elif p_key in recovered_keys:
+                    p[flag_key] = False
+                    changed = True
+            if changed:
+                pos_store.save()
+
+    return alerted
+
+
+def check_feature_3_15m_reentry_warning(
+    notifier: ServerChanNotifier,
+    pos_store: PositionStore,
+    layout_id: str = DEFAULT_TV_LAYOUT_ID,
+    *,
+    candle_cache: Optional[Dict[str, dict]] = None,
+    status: Optional[Dict[str, Any]] = None,
+    current_bucket: Optional[int] = None,
+) -> List[dict]:
+    """
+    信号 B 对称持仓风控（15m 收盘重回趋势线内 · 假破位警戒）:
+    在每个 15m 收盘后，对活跃持仓检验其绑定的防守线及 TV 15m 趋势线是否出现「严格穿越回线内」：
+    - LONG 多单: 上根 15m 收盘 >= 趋势线，本根 15m 收盘 < 趋势线 → 假突破警戒
+    - SHORT 空单: 上根 15m 收盘 <= 趋势线，本根 15m 收盘 > 趋势线 → 假跌破警戒
+    采用严格两根 K 线穿越校验，避免无关趋势线误报；1h 整点仍保留无条件硬止损。
+    """
+    open_positions = [dict(p) for p in pos_store.get_open_positions()]
+    if not open_positions:
+        return []
+
+    drawings_map: dict[str, Any] = {}
+    try:
+        drawings_map = tve.get_layout_drawings(layout_id, cache_ttl_sec=60.0)
+    except (BinanceAPIError, tve.TradingViewError, TimeoutError, OSError) as e:
+        logger.warning(f"15m 假破位校验获取 TV 画线失败，仅校验已绑定趋势线: {e}")
+        if status is not None:
+            status["had_error"] = True
+
+    symbols_to_fetch = [clean_symbol(pos["symbol"]) for pos in open_positions]
+    candles_by_symbol = _fetch_closed_candles_batch(
+        symbols_to_fetch,
+        interval="15m",
+        bucket_sec=900,
+        candle_cache=candle_cache,
+        status=status,
+        current_bucket=current_bucket,
+        error_label="15m 假破位校验 K线",
+    )
+
+    pending_warnings: list[tuple[tuple[str, str], str, str, str, dict[str, Any]]] = []
+    for pos in open_positions:
+        sym = normalize_futures_symbol(pos["symbol"])
+        side = normalize_position_side(pos.get("side"))
+        sym_clean = clean_symbol(sym)
+        candle = candles_by_symbol.get(sym_clean)
+        if candle is None:
+            continue
+        prev_candle = candle.get("prev_candle")
+        if not isinstance(prev_candle, Mapping):
+            continue
+
+        try:
+            open_t = int(candle["open_time"])
+            close_t = int(candle["close_time"])
+            close_price = float(candle["close"])
+            prev_open_t = int(prev_candle["open_time"])
+            prev_close = float(prev_candle["close"])
+        except (KeyError, TypeError, ValueError):
+            continue
+
+        candidate_lines: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        bound_line = pos.get("trendline")
+        if isinstance(bound_line, dict) and bound_line.get("id"):
+            lid = str(bound_line["id"])
+            seen_ids.add(lid)
+            candidate_lines.append(bound_line)
+        for ln in drawings_map.get(sym_clean, []) or []:
+            if not isinstance(ln, dict) or not ln.get("id"):
+                continue
+            lid = str(ln["id"])
+            if lid in seen_ids:
+                continue
+            if is_valid_15m_trendline(ln, current_time=open_t):
+                seen_ids.add(lid)
+                candidate_lines.append(ln)
+
+        if not candidate_lines:
+            continue
+
+        already_notified = set(str(k) for k in (pos.get("reentry_15m_notified_keys") or []))
+        entry_price = float(pos["entry_price"])
+
+        for line in candidate_lines:
+            lid = str(line["id"])
+            event_key = f"{lid}:{open_t}"
+            if event_key in already_notified:
+                continue
+            try:
+                p1 = float(line["p1"])
+                t1 = int(line["t1"])
+                p2 = float(line["p2"])
+                t2 = int(line["t2"])
+                line_now = calculate_log_resistance(p1, t1, p2, t2, open_t)
+                line_prev = calculate_log_resistance(p1, t1, p2, t2, prev_open_t)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if line_now <= 0 or line_prev <= 0:
+                continue
+
+            if side == "LONG":
+                crossed_back = prev_close >= line_prev and close_price < line_now
+                breach_pct = (line_now - close_price) / line_now * 100.0
+                pnl_pct = (close_price - entry_price) / entry_price * 100.0 if entry_price > 0 else 0.0
+                verb = "重新跌回趋势线下方（假突破警戒）"
+                side_cn = "多单 (LONG)"
+            else:
+                crossed_back = prev_close <= line_prev and close_price > line_now
+                breach_pct = (close_price - line_now) / line_now * 100.0
+                pnl_pct = (entry_price - close_price) / entry_price * 100.0 if entry_price > 0 else 0.0
+                verb = "重新站回趋势线上方（假跌破警戒）"
+                side_cn = "空单 (SHORT)"
+
+            if not crossed_back:
+                continue
+
+            iv_label = get_trendline_interval_label(line)
+            close_time_str = get_beijing_time_str(float(close_t))
+            tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
+            tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
+            title = f"⚠️ 【15m 假破位警戒】{sym} [{side}] 收盘重回 {iv_label} 趋势线内"
+            desp = f"""### ⚠️ 【15m 收盘重回趋势线内】假破位警戒！
+
+- **持仓标的**: `{sym}` · **{side_cn}**
+- **异常判定**: 15m 实体{verb}
+- **开仓均价**: `${format_alert_price(entry_price)}`
+- **15m 收盘价**: `${format_alert_price(close_price)}`
+- **趋势线基准**: `${format_alert_price(line_now)}` (`{iv_label} · TL#{lid}`)
+- **收回幅度**: `{breach_pct:.2f}%`
+- **持仓盈亏**: `{pnl_pct:+.2f}%`
+- **收盘时间**: {close_time_str}
+
+---
+> 🛡️ **风控指引**:
+> 价格在 15m 级别已重新回到原趋势线内，突破/跌破开仓逻辑短期失效！建议立即关注是否减仓或主动止损；若至 **1h 整点收盘**仍未收复，系统将触发最高级别无条件硬止损警报。
+
+👉 **[查看 15m 图表]({tv_15m_link})** | **[查看 1h 防守线]({tv_1h_link})**
+"""
+            event = {
+                "symbol": sym,
+                "side": side,
+                "trendline_id": lid,
+                "line_price": line_now,
+                "close_price": close_price,
+                "breach_pct": round(breach_pct, 2),
+                "pnl_pct": round(pnl_pct, 2),
+            }
+            pending_warnings.append(((sym, side), event_key, title, desp, event))
+            break  # At most one 15m re-entry warning per position per 15m bar
+
+    sent_keys: list[tuple[tuple[str, str], str]] = []
+    alerted: list[dict[str, Any]] = []
+    for pos_key, event_key, title, desp, event in pending_warnings:
+        if notifier.send_alert(title, desp):
+            sent_keys.append((pos_key, event_key))
+            alerted.append(event)
+            logger.warning(
+                f"⚠️ 持仓 {event['symbol']} [{event['side']}] 15m 收盘重回趋势线内 (TL#{event['trendline_id']}) 假破位警戒已发送！"
+            )
+        elif status is not None:
+            status["had_error"] = True
+
+    if sent_keys:
+        with pos_store.transaction():
+            for p in pos_store.get_open_positions():
+                p_key = (normalize_futures_symbol(p["symbol"]), normalize_position_side(p.get("side")))
+                matched_keys = [ek for pk, ek in sent_keys if pk == p_key]
+                if matched_keys:
+                    keys_list = list(p.get("reentry_15m_notified_keys") or [])
+                    for ek in matched_keys:
+                        if ek not in keys_list:
+                            keys_list.append(ek)
+                    p["reentry_15m_notified_keys"] = keys_list[-20:]
+            pos_store.save()
+
+    return alerted
+
+
 def check_feature_3_stop_loss(
     notifier: ServerChanNotifier,
     pos_store: PositionStore,

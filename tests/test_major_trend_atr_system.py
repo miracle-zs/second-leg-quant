@@ -754,6 +754,128 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
             daemon.run_iteration(now=base_1m + 68)
             self.assertEqual(mock_f1.call_count, 2)
 
+    def test_position_trend_misalignment_15m_warning_1h_exit_and_recovery_reset(self) -> None:
+        pos_store = tad.PositionStore(self.db_path)
+        pos_store.add_position("ZECUSDT", 825.0, amount=5.0, side="SHORT")
+
+        bull_closes = [800.0 + i * 1.5 for i in range(40)]
+        bear_closes = [860.0 - i * 1.5 for i in range(40)]
+        flat_closes = [825.0] * 40
+        series = {"BULL": bull_closes, "BEAR": bear_closes, "NEUTRAL": flat_closes}
+        cur_dir = {"15m": "BEAR", "1h": "BEAR"}
+        base_ts = 1_796_544_000.0
+
+        def make_fetcher(now_val: float):
+            def _fetch(_sym: str, iv: str, _lim: int):
+                step = 900 if iv == "15m" else 3600
+                bucket = int(now_val // step) * step
+                closes = series[cur_dir[iv]]
+                return _make_ohlc_bars(closes, start_ts=bucket - len(closes) * step, step_sec=step)
+            return _fetch
+
+        # 1. Aligned (15m BEAR for SHORT) -> 0 alerts
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res0 = arc.check_position_trend_misalignment(
+                self.notifier, pos_store, "15m", now_ts=base_ts + 20, candle_fetcher=make_fetcher(base_ts + 20)
+            )
+        self.assertEqual(res0, [])
+        mock_send.assert_not_called()
+
+        # 2. 15m turns NEUTRAL -> fires 15m warning once
+        cur_dir["15m"] = "NEUTRAL"
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res1 = arc.check_position_trend_misalignment(
+                self.notifier, pos_store, "15m", now_ts=base_ts + 920, candle_fetcher=make_fetcher(base_ts + 920)
+            )
+        self.assertEqual(len(res1), 1)
+        self.assertIn("15m 趋势非同向提醒", mock_send.call_args[0][0])
+
+        # 3. Still misaligned next 15m (BULL) -> does NOT double-alert
+        cur_dir["15m"] = "BULL"
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res2 = arc.check_position_trend_misalignment(
+                self.notifier, pos_store, "15m", now_ts=base_ts + 1820, candle_fetcher=make_fetcher(base_ts + 1820)
+            )
+        self.assertEqual(res2, [])
+        mock_send.assert_not_called()
+
+        # 4. Recovers to BEAR -> resets flag silently; breaking again later re-alerts!
+        cur_dir["15m"] = "BEAR"
+        arc.check_position_trend_misalignment(
+            self.notifier, pos_store, "15m", now_ts=base_ts + 2720, candle_fetcher=make_fetcher(base_ts + 2720)
+        )
+        self.assertFalse(pos_store.get_open_positions()[0].get("trend_15m_misaligned_notified"))
+
+        cur_dir["15m"] = "BULL"
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res3 = arc.check_position_trend_misalignment(
+                self.notifier, pos_store, "15m", now_ts=base_ts + 3620, candle_fetcher=make_fetcher(base_ts + 3620)
+            )
+        self.assertEqual(len(res3), 1)
+
+        # 5. 1h turns NEUTRAL -> fires strong 1h exit alert
+        cur_dir["1h"] = "NEUTRAL"
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res_1h = arc.check_position_trend_misalignment(
+                self.notifier, pos_store, "1h", now_ts=base_ts + 3620, candle_fetcher=make_fetcher(base_ts + 3620)
+            )
+        self.assertEqual(len(res_1h), 1)
+        self.assertIn("1h 趋势非同向离场警报", mock_send.call_args[0][0])
+
+    def test_position_15m_reentry_warning_strict_crossover_and_no_false_positive(self) -> None:
+        now_t = 1_796_544_000
+        bucket_15m = (now_t // 900) * 900
+        open_t = bucket_15m - 900
+        prev_open_t = open_t - 900
+
+        # Descending defense line projecting ~856; unrelated ascending line below projecting ~760
+        desc_line = {
+            "id": "DESC1", "interval": "15",
+            "p1": 900.0, "t1": open_t - 36000, "p2": 856.0, "t2": open_t,
+            "server_update_time": open_t - 60,
+        }
+        asc_below = {
+            "id": "ASC_LOW", "interval": "15",
+            "p1": 720.0, "t1": open_t - 36000, "p2": 760.0, "t2": open_t,
+            "server_update_time": open_t - 30,
+        }
+
+        pos_store = tad.PositionStore(self.db_path)
+        pos_store.add_position("ZECUSDT", 827.0, amount=5.0, side="SHORT", trendline=desc_line)
+
+        # 1. Price stays at 824 -> 826 (both above unrelated asc_below=760, both below desc_line=856): MUST NOT false-alert!
+        safe_candle = {
+            "open_time": open_t, "close_time": bucket_15m - 1, "close": 826.0,
+            "prev_candle": {"open_time": prev_open_t, "close_time": open_t - 1, "close": 824.0},
+        }
+        with patch.object(tve, "get_layout_drawings", return_value={"ZECUSDT": [desc_line, asc_below]}), patch.object(
+            arc, "get_closed_15m_candle", return_value=safe_candle
+        ), patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            warns_safe = arc.check_feature_3_15m_reentry_warning(self.notifier, pos_store, current_bucket=bucket_15m)
+        self.assertEqual(warns_safe, [])
+        mock_send.assert_not_called()
+
+        # 2. Strict crossover back above desc_line (prev 852 <= line_prev, close 862 > line_now=856) -> fires 15m warning!
+        breach_candle = {
+            "open_time": open_t, "close_time": bucket_15m - 1, "close": 862.0,
+            "prev_candle": {"open_time": prev_open_t, "close_time": open_t - 1, "close": 852.0},
+        }
+        with patch.object(tve, "get_layout_drawings", return_value={"ZECUSDT": [desc_line, asc_below]}), patch.object(
+            arc, "get_closed_15m_candle", return_value=breach_candle
+        ), patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            warns_hit = arc.check_feature_3_15m_reentry_warning(self.notifier, pos_store, current_bucket=bucket_15m)
+        self.assertEqual(len(warns_hit), 1)
+        self.assertEqual(warns_hit[0]["trendline_id"], "DESC1")
+        self.assertIn("15m 假破位警戒", mock_send.call_args[0][0])
+
+        # 3. Same 15m candle re-run -> deduplicated!
+        with patch.object(tve, "get_layout_drawings", return_value={"ZECUSDT": [desc_line, asc_below]}), patch.object(
+            arc, "get_closed_15m_candle", return_value=breach_candle
+        ), patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            warns_dup = arc.check_feature_3_15m_reentry_warning(self.notifier, pos_store, current_bucket=bucket_15m)
+        self.assertEqual(warns_dup, [])
+        mock_send.assert_not_called()
+
 
 class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
     def test_drawdown_never_exceeds_100pct_after_deposit_and_loss(self) -> None:
