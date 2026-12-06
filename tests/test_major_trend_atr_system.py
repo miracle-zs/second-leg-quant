@@ -587,17 +587,17 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(alerts_m4[0]["direction"], "LONG")
         self.assertIn("五周期多头共振", mock_send.call_args[0][0])
 
-    def test_five_tf_resonance_short_circuit_cache_and_error_isolation(self) -> None:
+    def test_five_tf_resonance_bucket_cache_snapshots_and_error_isolation(self) -> None:
         state_store = tad.ResonanceStateStore(self.db_path)
         step_map = {"4h": 14400, "1h": 3600, "15m": 900, "5m": 300, "1m": 60}
         bull_closes = [100.0 + i * 1.2 for i in range(40)]
         bear_closes = [200.0 - i * 1.2 for i in range(40)]
         series_by_dir = {"BULL": bull_closes, "BEAR": bear_closes}
 
-        # BTCUSDT disagrees at 1h (4h=BULL, 1h=BEAR) -> MUST short-circuit and skip 15m/5m/1m!
-        # ZECUSDT aligns across all 5 TFs -> caches 4h/1h/15m/5m across consecutive minutes inside same 5m bucket.
+        # BTCUSDT disagrees at 1h (4h=BULL, 1h=BEAR) -> state NONE, but still records live 5m/1m snapshot for UI!
+        # ZECUSDT aligns across all 5 TFs -> fires LONG and caches 4h/1h/15m/5m across consecutive minutes inside same 5m bucket.
         dirs = {
-            "BTCUSDT": {"4h": "BULL", "1h": "BEAR", "15m": "BULL", "5m": "BULL", "1m": "BULL"},
+            "BTCUSDT": {"4h": "BULL", "1h": "BEAR", "15m": "BULL", "5m": "BULL", "1m": "BEAR"},
             "ZECUSDT": {"4h": "BULL", "1h": "BULL", "15m": "BULL", "5m": "BULL", "1m": "BULL"},
         }
         calls: list[tuple[str, str]] = []
@@ -626,10 +626,14 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
                 cold_start=False,
             )
         self.assertEqual([a["symbol"] for a in alerts1], ["ZECUSDT"])
-        btc_calls_1 = [iv for s, iv in calls if s == "BTCUSDT"]
-        self.assertEqual(btc_calls_1, ["4h", "1h"])  # Short-circuited before 15m/5m/1m!
+        snaps = state_store.data["five_tf_snapshots"]
+        self.assertEqual(snaps["BTCUSDT"]["state"], "NONE")
+        self.assertEqual(snaps["BTCUSDT"]["trend_5m"], "BULL")
+        self.assertEqual(snaps["BTCUSDT"]["trend_1m"], "BEAR")
+        self.assertEqual(snaps["ZECUSDT"]["state"], "LONG")
+        self.assertEqual(snaps["ZECUSDT"]["trend_1m"], "BULL")
 
-        # Next minute (+70s, still inside same 5m/15m/1h/4h bucket): ONLY ZECUSDT 1m should be fetched!
+        # Next minute (+70s, still inside same 5m/15m/1h/4h bucket): ONLY 1m should be fetched for each symbol!
         calls.clear()
         with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
             alerts2 = arc.check_feature_1_resonance(
@@ -643,7 +647,7 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
             )
         self.assertEqual(alerts2, [])
         mock_send.assert_not_called()
-        self.assertEqual(calls, [("ZECUSDT", "1m")])
+        self.assertEqual(calls, [("BTCUSDT", "1m"), ("ZECUSDT", "1m")])
 
         # Transient API error on ZECUSDT must preserve persisted "LONG" state (no false NONE reset!)
         err_status: dict[str, object] = {}
@@ -905,8 +909,13 @@ const btcDrawings = {
   count_1h: 1,
 };
 const drawMap = new Map([['BTCUSDT', btcDrawings]]);
-R.renderCockpitCards(cockpitEl, sample, posMap, drawMap, nowMs);
+const resMap = new Map([
+  ['BTCUSDT', { state: 'LONG', trend_4h: 'BULL', trend_1h: 'BULL', trend_15m: 'BULL', trend_5m: 'BULL', trend_1m: 'BULL', spread_1m: 0.08, spread_5m: 0.14 }],
+]);
+R.renderCockpitCards(cockpitEl, sample, posMap, drawMap, nowMs, resMap);
 assert.ok(cockpitEl.innerHTML.includes('BTC'));
+assert.ok(cockpitEl.innerHTML.includes('1m↑') && cockpitEl.innerHTML.includes('5m↑'), 'Expected live 1m and 5m trend pills on BTC card');
+assert.ok(cockpitEl.innerHTML.includes('5周期多共振'), 'Expected 5-TF resonance highlight badge on BTC card');
 assert.ok(cockpitEl.innerHTML.includes('+1.8%→+0.4%'));
 assert.ok(cockpitEl.innerHTML.includes('TV 1h'));
 assert.ok(cockpitEl.innerHTML.includes('15m 下降线'), 'Expected 15m descending TV drawing chip on BTC card');
@@ -974,6 +983,11 @@ assert.ok(!candHud.includes('市值') && !candHud.includes('换手'), 'Must not 
 KM.open('ETHUSDT', 'BINANCE:ETHUSDT.P', null, { type: 'position', position: positions[0] }, { interval: '1h' });
 const posHud = getEl('modal-hud-context').innerHTML;
 assert.ok(posHud.includes('SHORT') && posHud.includes('保本触发') && posHud.includes('1h ATR 0.80%'), 'Expected v4.0 position HUD with ATR trigger');
+
+fetchedUrls.length = 0;
+KM.open('BTCUSDT', 'BINANCE:BTCUSDT.P', null, { type: 'candidate', candidate: sample[0], drawings: btcDrawings }, { interval: '5m' });
+assert.strictEqual(KM.getCurrentInterval(), '5m');
+assert.ok(fetchedUrls[0].includes('interval=5m'), 'Expected direct 5m klines fetch when opening 5m modal');
 
 // 3. Test account-tables.js bidirectional SHORT monitoring, missing-ATR transparency, 1h chart chip & clickable attribution
 const T = sandbox.SecondLegAccountTables;

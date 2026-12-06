@@ -42,6 +42,10 @@
   let lastDrawingsSig = null;
   const drawingsBySym = new Map();
 
+  let lastResonanceEtag = null;
+  let lastResonanceSig = null;
+  const resonanceBySym = new Map();
+
   const prevPriceBySym = new Map();
   let currentVersion = null;
   let lastEtag = null;
@@ -56,6 +60,7 @@
   let versionController = null;
   let accountPositionsController = null;
   let drawingsController = null;
+  let resonanceController = null;
   let versionCheckInFlight = null;
   let countdownTimer = null;
   let pollingActive = false;
@@ -146,7 +151,7 @@
   }
 
   function renderCockpit() {
-    renderCockpitCards(cockpitGrid, candidatesState, activePositionsBySym, drawingsBySym);
+    renderCockpitCards(cockpitGrid, candidatesState, activePositionsBySym, drawingsBySym, Date.now(), resonanceBySym);
   }
 
   async function syncActivePositionsForCockpit() {
@@ -227,12 +232,47 @@
     }
   }
 
+  async function syncResonanceForCockpit() {
+    if (resonanceController) resonanceController.abort();
+    const controller = new AbortController();
+    resonanceController = controller;
+    try {
+      const headers = {};
+      if (lastResonanceEtag) headers['If-None-Match'] = lastResonanceEtag;
+      const { notModified, etag, data } = await fetchJsonWithTimeout(
+        'api/resonance',
+        { cache: 'no-store', headers, signal: controller.signal },
+        8000
+      );
+      if (controller.signal.aborted || notModified) return false;
+      if (etag) lastResonanceEtag = etag;
+      const mapObj = data && data.symbols && typeof data.symbols === 'object' ? data.symbols : {};
+      const nextSig = JSON.stringify(mapObj);
+      if (nextSig === lastResonanceSig) return false;
+      lastResonanceSig = nextSig;
+      resonanceBySym.clear();
+      Object.keys(mapObj).forEach((sym) => {
+        resonanceBySym.set(sym, mapObj[sym]);
+      });
+      return true;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return false;
+      console.warn('Cockpit 5-TF resonance sync skipped:', err);
+      return false;
+    } finally {
+      if (resonanceController === controller) {
+        resonanceController = null;
+      }
+    }
+  }
+
   async function syncOverlaysForCockpit() {
-    const [posChanged, drawChanged] = await Promise.all([
+    const [posChanged, drawChanged, resChanged] = await Promise.all([
       syncActivePositionsForCockpit(),
       syncDrawingsForCockpit(),
+      syncResonanceForCockpit(),
     ]);
-    if ((posChanged || drawChanged) && candidatesState.length > 0) {
+    if ((posChanged || drawChanged || resChanged) && candidatesState.length > 0) {
       renderCockpit();
     }
   }
@@ -596,6 +636,7 @@
     if (versionController) { versionController.abort(); versionController = null; }
     if (accountPositionsController) { accountPositionsController.abort(); accountPositionsController = null; }
     if (drawingsController) { drawingsController.abort(); drawingsController = null; }
+    if (resonanceController) { resonanceController.abort(); resonanceController = null; }
     setButtonBusy(syncBtn, false);
   }
 

@@ -19,10 +19,12 @@
   const RIGHT_AXIS_WIDTH = 78;
   const TV_IFRAME_TIMEOUT_MS = 10000;
   const INTERVAL_HOTKEY_MAP = Object.freeze({
-    '1': '15m',
-    '2': '1h',
-    '3': '4h',
-    '4': '1d',
+    '1': '1m',
+    '2': '5m',
+    '3': '15m',
+    '4': '1h',
+    '5': '4h',
+    '6': '1d',
   });
 
   let modalCurrentSymbol = '';
@@ -102,6 +104,8 @@
           <h2 id="modal-chart-title" class="font-bold text-[#f1f5f9] text-sm sm:text-[15px] font-sans tracking-tight"></h2>
           <span id="modal-chart-price" class="font-mono tabular-nums text-[#38d99f] font-bold text-xs sm:text-[13px]">--</span>
           <span role="group" aria-label="K线时间周期" class="inline-flex items-center divide-x divide-[#283446] border border-[#283446] rounded-[4px] overflow-hidden bg-[#0b0e13] text-[11px] font-mono">
+            <button type="button" aria-pressed="false" class="modal-interval-btn px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]" data-interval="1m">1m</button>
+            <button type="button" aria-pressed="false" class="modal-interval-btn px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]" data-interval="5m">5m</button>
             <button type="button" aria-pressed="true" class="modal-interval-btn px-1.5 py-0.5 bg-[#192231] text-[#f1f5f9] font-semibold" data-interval="15m">15m</button>
             <button type="button" aria-pressed="false" class="modal-interval-btn px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]" data-interval="1h">1h</button>
             <button type="button" aria-pressed="false" class="modal-interval-btn px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]" data-interval="4h">4h</button>

@@ -117,26 +117,50 @@
     return rem > 0 ? `${days}d${rem}h` : `${days}d`;
   }
 
-  function buildTfPill(label, dir) {
+  function buildTfPill(label, dir, opts) {
+    const {
+      spreadPct = null,
+      safeSym = '',
+      safeTvSym = '',
+      dimmed = false,
+      titleNote = '',
+    } = opts || {};
     const norm = String(dir || 'NEUTRAL').toUpperCase();
-    let cls = 'bg-[#151c27] text-[#7f91a8] border-[#283446]';
+    let cls = 'bg-[#151c27] text-[#7f91a8] border-[#283446] hover:border-[#3b4d66]';
     let sym = '·';
     if (norm === 'BULL') {
-      cls = 'bg-[#22c58b]/12 text-[#38d99f] border-[#22c58b]/30';
+      cls = 'bg-[#22c58b]/12 text-[#38d99f] border-[#22c58b]/30 hover:border-[#22c58b]/60';
       sym = '↑';
     } else if (norm === 'BEAR') {
-      cls = 'bg-[#f25565]/12 text-[#f8717e] border-[#f25565]/30';
+      cls = 'bg-[#f25565]/12 text-[#f8717e] border-[#f25565]/30 hover:border-[#f25565]/60';
       sym = '↓';
     }
-    return `<span class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono tabular-nums ${cls}" title="${escapeHtml(label)} ${escapeHtml(norm)}">${escapeHtml(label)}${sym}</span>`;
+    const spreadText = isFiniteNum(spreadPct) ? ` (${formatSignedPct(spreadPct, 2)})` : '';
+    const extra = titleNote ? ` · ${titleNote}` : '';
+    const titleStr = `${label} ${norm}${spreadText}${extra} · 点击看${label}图`;
+    const dimCls = dimmed ? ' opacity-70' : '';
+    if (safeSym && safeTvSym) {
+      return `<button type="button" class="btn-preview-kline inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono tabular-nums transition-colors ${cls}${dimCls}" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="${escapeHtml(label)}" title="${escapeHtml(titleStr)}">${escapeHtml(label)}${sym}</button>`;
+    }
+    return `<span class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono tabular-nums ${cls}${dimCls}" title="${escapeHtml(titleStr)}">${escapeHtml(label)}${sym}</span>`;
   }
 
-  function buildTimeframeMatrixHtml(c) {
-    return `<div class="inline-flex items-center gap-1 whitespace-nowrap">
-      ${buildTfPill('15m', c.trend_15m)}
-      ${buildTfPill('1h', c.trend_1h)}
-      ${buildTfPill('4h', c.trend_4h)}
-      ${buildTfPill('1d', c.trend_1d)}
+  function buildTimeframeMatrixHtml(c, liveRes, safeSym, safeTvSym) {
+    const res = liveRes && typeof liveRes === 'object' ? liveRes : null;
+    const t1m = res ? res.trend_1m : c.trend_1m;
+    const t5m = res ? res.trend_5m : c.trend_5m;
+    const t15m = (res && res.trend_15m) || c.trend_15m;
+    const t1h = (res && res.trend_1h) || c.trend_1h;
+    const t4h = (res && res.trend_4h) || c.trend_4h;
+    const t1d = c.trend_1d;
+    return `<div class="inline-flex items-center gap-1 flex-wrap">
+      ${buildTfPill('1m', t1m, { spreadPct: res ? res.spread_1m : null, safeSym, safeTvSym })}
+      ${buildTfPill('5m', t5m, { spreadPct: res ? res.spread_5m : null, safeSym, safeTvSym })}
+      ${buildTfPill('15m', t15m, { spreadPct: res ? res.spread_15m : null, safeSym, safeTvSym })}
+      ${buildTfPill('1h', t1h, { spreadPct: res ? res.spread_1h : null, safeSym, safeTvSym })}
+      ${buildTfPill('4h', t4h, { spreadPct: res ? res.spread_4h : null, safeSym, safeTvSym })}
+      <span class="w-px h-3.5 bg-[#283446] mx-0.5" aria-hidden="true"></span>
+      ${buildTfPill('1d', t1d, { safeSym, safeTvSym, dimmed: true, titleNote: '大周期参考，不参与共振告警' })}
     </div>`;
   }
 
@@ -371,7 +395,7 @@
     priceFlashTimers.set(priceEl, tid);
   }
 
-  function renderCockpitCards(container, list, positionsBySym, drawingsBySym, nowMs) {
+  function renderCockpitCards(container, list, positionsBySym, drawingsBySym, nowMs, resonanceBySym) {
     if (!container) return;
     if (!list.length) {
       container.innerHTML = '<div class="col-span-full ledger-frame px-4 py-12 text-center text-xs text-[#9fb0c5]">观察池快照尚未生成，请点击右上角「刷新」重试</div>';
@@ -388,6 +412,13 @@
       const spec = getRegimeSpec(c.regime);
       const symPositions = positionsBySym && typeof positionsBySym.get === 'function' ? positionsBySym.get(sym) : null;
       const symDrawings = drawingsBySym && typeof drawingsBySym.get === 'function' ? drawingsBySym.get(sym) : null;
+      const symResonance = resonanceBySym && typeof resonanceBySym.get === 'function' ? resonanceBySym.get(sym) : null;
+      const resState = symResonance && typeof symResonance.state === 'string' ? symResonance.state.toUpperCase() : 'NONE';
+      const resBadgeHtml = resState === 'LONG'
+        ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono font-semibold bg-[#22c58b]/20 text-[#38d99f] border border-[#22c58b]/45" title="4h/1h/15m/5m/1m 五周期 EMA(5/10) 全多共振">5周期多共振</span>'
+        : (resState === 'SHORT'
+          ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono font-semibold bg-[#f25565]/20 text-[#f8717e] border border-[#f25565]/45" title="4h/1h/15m/5m/1m 五周期 EMA(5/10) 全空共振">5周期空共振</span>'
+          : '');
       const posStripHtml = buildCockpitPositionStripHtml(symPositions, safeSym, safeTvSym);
 
       const priceStr = escapeHtml(formatCryptoPrice(c.price));
@@ -431,6 +462,7 @@
                 <span class="text-lg font-bold font-sans text-[#f1f5f9] tracking-tight">${escapeHtml(sym.replace(/USDT$/, ''))}</span><span class="text-[11px] font-mono text-[#7f91a8]">USDT</span>
               </button>
               <span class="${spec.badgeClass}" title="${escapeHtml(spec.actionHint)}">${spec.badgeText}</span>
+              ${resBadgeHtml}
               ${durHtml}
             </div>
             <div class="text-right font-mono tabular-nums shrink-0">
@@ -447,7 +479,7 @@
 
         <div class="space-y-2.5">
           <div class="flex items-center justify-between gap-2 flex-wrap">
-            ${buildTimeframeMatrixHtml(c)}
+            ${buildTimeframeMatrixHtml(c, symResonance, safeSym, safeTvSym)}
             <div class="text-[11px] font-mono tabular-nums text-right" title="建仓锁定 1h ATR(14)% 自动计算动态保本激活与锁利线">
               <span class="text-[#9fb0c5]">ATR</span>
               <span class="text-[#f1f5f9] font-semibold ml-1">${escapeHtml(atrStr)}</span>

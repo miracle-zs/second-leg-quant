@@ -45,7 +45,7 @@ from tv_trendline_engine import (  # noqa: E402
 
 _TEXT_CONTENT_TYPES = {"application/javascript", "application/json"}
 _BINANCE_FAPI_BASE = BINANCE_FUTURES_BASE_URL
-_BINANCE_ALLOWED_INTERVALS = frozenset({"15m", "1h", "4h", "1d"})
+_BINANCE_ALLOWED_INTERVALS = frozenset({"1m", "5m", "15m", "1h", "4h", "1d"})
 _BINANCE_PROXY_TTL_SEC = 15.0
 _BINANCE_KLINES_TTL_SEC = 12.0
 _BINANCE_PROXY_CACHE_MAX_ENTRIES = 128
@@ -889,6 +889,33 @@ def create_handler(
                         + b"}"
                     ),
                     "candidate_snapshot",
+                    send_body=send_body,
+                )
+                return
+
+            if path == "/api/resonance":
+                try:
+                    res_state = db_store.load_resonance_state(database)
+                except sqlite3.Error as exc:
+                    self.log_error("SQLite error reading resonance_state: %s", exc)
+                    self._send_json_error(500, "Database error", send_body=send_body)
+                    return
+                raw_snaps = res_state.get("five_tf_snapshots")
+                symbols_map = raw_snaps if isinstance(raw_snaps, dict) else {}
+                payload = {
+                    "updated_at": res_state.get("last_updated") or None,
+                    "symbols": symbols_map,
+                }
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                gz_body = _maybe_gzip(body)
+                etag, gz_etag = _etag_pair(body, gz_body)
+                self._send_cached_response(
+                    body,
+                    gz_body,
+                    "application/json; charset=utf-8",
+                    etag,
+                    gz_etag,
+                    cache_control="no-cache",
                     send_body=send_body,
                 )
                 return

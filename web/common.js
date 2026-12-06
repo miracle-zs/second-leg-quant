@@ -6,6 +6,8 @@
   let configPromise = null;
   const boundTvLinks = typeof WeakSet === 'function' ? new WeakSet() : null;
   const TV_INTERVAL_MAP = Object.freeze({
+    '1m': '1',
+    '5m': '5',
     '15m': '15',
     '1h': '60',
     '4h': '240',

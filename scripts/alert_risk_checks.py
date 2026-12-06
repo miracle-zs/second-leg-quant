@@ -135,7 +135,7 @@ def check_feature_1_resonance(
     - 全部 5 周期均为 BEAR → 触发五周期空头共振开空信号 (SHORT)
     - 仅在边缘切换 (`NONE/反向 -> LONG/SHORT`) 时推送，持续共振不重复打扰；
       任一周期破坏共振后再次集齐 5 周期共振时立即重新推送。
-    - 4h → 1h → 15m → 5m → 1m 降序短路求值并按各自 K 线桶缓存，显著降低 API 请求量。
+    - 4h / 1h / 15m / 5m / 1m 均按各自 K 线桶缓存（仅在对应周期收盘翻桶时拉取），并将实时五周期方向快照持久化供前端展示。
     - 冷启动首次初始化仅记录当前共振基线，不发送历史打扰通知。
     """
     raw_watchlist = watchlist if watchlist is not None else get_watchlist_symbols()
@@ -218,11 +218,10 @@ def check_feature_1_resonance(
             if interval == "4h":
                 if direction not in ("BULL", "BEAR"):
                     aligned = False
-                    break
-                target_dir = direction
+                else:
+                    target_dir = direction
             elif direction != target_dir:
                 aligned = False
-                break
 
         if symbol_failed:
             continue
@@ -238,6 +237,22 @@ def check_feature_1_resonance(
         return []
 
     pending_alerts: list[tuple[str, str, str, dict[str, dict[str, Any]]]] = []
+    live_snapshots_update: dict[str, dict[str, Any]] = {}
+    for sym, (res_state, tf_results) in evaluated.items():
+        live_snapshots_update[sym] = {
+            "state": res_state,
+            "updated_at": now_str,
+            "trend_4h": tf_results["4h"]["direction"],
+            "trend_1h": tf_results["1h"]["direction"],
+            "trend_15m": tf_results["15m"]["direction"],
+            "trend_5m": tf_results["5m"]["direction"],
+            "trend_1m": tf_results["1m"]["direction"],
+            "spread_4h": tf_results["4h"]["spread_pct"],
+            "spread_1h": tf_results["1h"]["spread_pct"],
+            "spread_15m": tf_results["15m"]["spread_pct"],
+            "spread_5m": tf_results["5m"]["spread_pct"],
+            "spread_1m": tf_results["1m"]["spread_pct"],
+        }
 
     with state_store.transaction():
         is_initialized = bool(state_store.data.get("five_tf_initialized"))
@@ -245,11 +260,15 @@ def check_feature_1_resonance(
             str(k): str(v).upper()
             for k, v in (state_store.data.get("five_tf_resonance_state") or {}).items()
         }
+        prev_snapshots = dict(state_store.data.get("five_tf_snapshots") or {})
+        next_snapshots = dict(prev_snapshots)
+        next_snapshots.update(live_snapshots_update)
 
         if cold_start and not is_initialized:
             for sym, (res_state, _tf_res) in evaluated.items():
                 last_states[sym] = res_state
             state_store.data["five_tf_resonance_state"] = last_states
+            state_store.data["five_tf_snapshots"] = next_snapshots
             state_store.data["active_resonance_symbols"] = sorted(normalized_watchlist)
             if not any_fetch_error:
                 state_store.data["five_tf_initialized"] = True
@@ -261,7 +280,10 @@ def check_feature_1_resonance(
             state_store.save()
             return []
 
-        state_dirty = sorted(normalized_watchlist) != sorted(state_store.get_active_symbols())
+        state_dirty = (
+            sorted(normalized_watchlist) != sorted(state_store.get_active_symbols())
+            or next_snapshots != prev_snapshots
+        )
         next_states = dict(last_states)
 
         for sym in normalized_watchlist:
@@ -286,6 +308,7 @@ def check_feature_1_resonance(
                 state_store.data["five_tf_initialized"] = True
             state_store.data["active_resonance_symbols"] = sorted(normalized_watchlist)
             state_store.data["five_tf_resonance_state"] = next_states
+            state_store.data["five_tf_snapshots"] = next_snapshots
             state_store.save()
 
     if not pending_alerts:

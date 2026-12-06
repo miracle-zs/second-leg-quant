@@ -615,6 +615,7 @@ def default_resonance_state() -> dict[str, object]:
         "active_resonance_symbols": [],
         "last_regimes": {},
         "five_tf_resonance_state": {},
+        "five_tf_snapshots": {},
         "notified_breakout_keys": [],
         "notified_breakout_times": {},
         "history": {},
