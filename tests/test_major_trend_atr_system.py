@@ -763,6 +763,9 @@ class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
             "Active positions panel must appear above historical analytics charts",
         )
         self.assertIn("3.0×ATR", playbook_html)
+        self.assertIn("怎么开单", playbook_html)
+        self.assertIn("怎么风控", playbook_html)
+        self.assertNotIn("ADX", playbook_html, "Obsolete ADX filter copy must be removed from playbook")
 
         node_script = r"""
 const fs = require('fs');

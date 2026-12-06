@@ -20,7 +20,7 @@
           <svg class="w-4 h-4 text-[#f0b429] shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M1.5 3.5L14.5 11.5" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 2"/>
             <path d="M2 12.5L6 8.5L9.2 10.2L14 3.5" stroke="#f1f5f9" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-            <circle cx="10.8" cy="8" r='2' fill="#f0b429"/>
+            <circle cx="10.8" cy="8" r="2" fill="#f0b429"/>
           </svg>
           <h1 class="text-lg sm:text-xl font-bold tracking-[-0.025em] text-[#f1f5f9]">主流趋势双向风控系统</h1>
         </div>
@@ -48,150 +48,148 @@
       <!-- Three Core Trading Boundaries -->
       <section aria-label="核心交易边界" class="ledger-grid grid grid-cols-1 md:grid-cols-3">
         <div class="ledger-cell p-4 space-y-1.5">
-          <h2 class="text-sm font-bold text-[#f1f5f9]">只做流畅大盘核心币</h2>
+          <h2 class="text-sm font-bold text-[#f1f5f9]">只做主流大盘核心币</h2>
           <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[60ch]">
-            放弃强控盘微盘山寨，聚焦 BTC / ETH / ZEC 等深度充足、趋势延续性好的标的，彻底远离无序插针与画门收割。
+            聚焦 BTC / ETH / ZEC 等深度充足、趋势延续性好的永续合约，远离高控盘微盘山寨的无序插针。
           </p>
         </div>
 
         <div class="ledger-cell p-4 space-y-1.5">
-          <h2 class="text-sm font-bold text-[#f1f5f9]">震荡观望 · 顺势双向</h2>
+          <h2 class="text-sm font-bold text-[#f1f5f9]">两类开单信号（多空双向）</h2>
           <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[60ch]">
-            以 4h/1h EMA(5/10) 定多空方向、以 ADX 与效率比 ER 过滤震荡杂波；多头破下降线追多，空头破上升线追空。
+            ① 4h/1h/15m/5m/1m 五周期 EMA(5/10) 全同向共振（不含 1d）；② 15m 趋势线实体收盘破位（破下降线做多 / 破上升线做空）。
           </p>
         </div>
 
         <div class="bg-[#151c27] p-4 space-y-1.5">
-          <h2 class="text-sm font-bold text-[#38d99f]">15m 入场 · 1h 止损 · ATR 保本</h2>
+          <h2 class="text-sm font-bold text-[#38d99f]">两套风控自动兜底</h2>
           <p class="text-xs leading-relaxed text-[#f1f5f9] max-w-[60ch]">
-            用 15m 收盘抓精准起爆点，用 1h 收盘过滤洗盘假破位，用入场 1h ATR(14)% 自动定标移动保本线。
+            1h 收盘破防守线无条件止损（未补画前用 15m 线兜底）；每 10s 按建仓 1h ATR(14)% 自动巡检移动保本。
           </p>
         </div>
       </section>
 
-      <!-- Precision Vector Strategy Schematic -->
-      <section aria-labelledby="schematic-heading" class="ledger-frame overflow-hidden">
-        <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#121822] border-b border-[#222b38]">
-          <h2 id="schematic-heading" class="text-xs font-semibold text-[#f1f5f9]">15m 突破入场 · 1h 防守止损 · ATR 动态保本结构图（多空对称）</h2>
-          <div class="flex items-center gap-3 text-[11px] font-sans text-[#9fb0c5] flex-wrap">
-            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-0 border-t border-dashed border-[#f0b429] inline-block"></span><span class="font-mono">15m</span> 突破入场线</span>
-            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-0 border-t border-[#f25565] inline-block"></span><span class="font-mono">1h</span> 趋势防守线</span>
-            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-0 border-t border-dashed border-[#3b82f6] inline-block"></span><span class="font-mono">3.0×ATR</span> 激活</span>
-            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-0 border-t border-[#22c58b] inline-block"></span><span class="font-mono">0.6×ATR</span> 保本线</span>
+      <!-- Clean Two-Panel Entry & Risk Diagrams -->
+      <section aria-label="入场与风控图解" class="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+        <!-- Panel 1: Entry -->
+        <div class="ledger-frame overflow-hidden flex flex-col">
+          <div class="flex items-center justify-between gap-2 px-4 py-2.5 bg-[#121822] border-b border-[#222b38]">
+            <h2 class="text-xs font-semibold text-[#f1f5f9]">① 怎么开单（以做多为例，空单镜像）</h2>
+            <span class="text-[11px] font-mono text-[#38d99f]">2 选 1 告警触发</span>
+          </div>
+          <div class="bg-[#0b0e13] px-3 py-2">
+            <svg viewBox="0 0 460 190" class="w-full h-auto block font-sans" role="img" aria-label="15m趋势线实体突破或五周期同向共振入场示意图">
+              <!-- Subtle grid -->
+              <g stroke="#18202c" stroke-width="1">
+                <line x1="16" y1="42" x2="444" y2="42"/>
+                <line x1="16" y1="96" x2="444" y2="96"/>
+                <line x1="16" y1="150" x2="444" y2="150"/>
+              </g>
+
+              <!-- Price path before entry -->
+              <polyline points="24,154 90,78 148,134 206,96 254,136 290,116" fill="none" stroke="#9fb0c5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+              <!-- Price path after entry -->
+              <polyline points="290,116 318,86 368,68 428,36" fill="none" stroke="#22c58b" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+
+              <!-- 15m descending trendline -->
+              <line x1="80" y1="74" x2="334" y2="118" stroke="#f0b429" stroke-width="1.8" stroke-dasharray="5 3"/>
+              <text x="150" y="64" fill="#f5c451" font-size="11" font-weight="600"><tspan class="font-mono">15m</tspan> 下降线（空单画上升线）</text>
+
+              <!-- Entry dot -->
+              <circle cx="318" cy="86" r="7" fill="#22c58b" fill-opacity="0.22"/>
+              <circle cx="318" cy="86" r="3.5" fill="#22c58b"/>
+              <line x1="318" y1="95" x2="318" y2="156" stroke="#22c58b" stroke-width="1" stroke-dasharray="2 2"/>
+              <text x="318" y="172" text-anchor="middle" fill="#38d99f" font-size="11" font-weight="600">开仓点：实体收盘破线 / 五周期共振</text>
+            </svg>
+          </div>
+          <div class="px-4 py-2.5 bg-[#0e131b] border-t border-[#1c2532] flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#9fb0c5]">
+            <span><span class="font-mono text-[#38d99f] font-semibold">信号 A</span> 五周期 <span class="font-mono text-[#f1f5f9]">4h/1h/15m/5m/1m</span> 全同向</span>
+            <span><span class="font-mono text-[#f5c451] font-semibold">信号 B</span> <span class="font-mono text-[#f1f5f9]">15m</span> 收盘突破 / 跌破趋势线</span>
           </div>
         </div>
-        <div class="bg-[#0b0e13] px-3 py-2 overflow-x-auto custom-scrollbar">
-          <svg viewBox="0 0 960 210" class="w-full min-w-[680px] h-auto block font-sans" role="img" aria-label="4h大周期定势、15m趋势线实体收盘突破入场、1h趋势线防守止损以及按1h ATR动态激活移动保本的结构示意图">
-            <g stroke="#1c2532" stroke-width="1">
-              <line x1="20" y1="32" x2="940" y2="32"/>
-              <line x1="20" y1="74" x2="940" y2="74"/>
-              <line x1="20" y1="116" x2="940" y2="116"/>
-              <line x1="20" y1="158" x2="940" y2="158"/>
-              <line x1="260" y1="16" x2="260" y2="190" stroke-dasharray="3 3"/>
-              <line x1="520" y1="16" x2="520" y2="190" stroke-dasharray="3 3"/>
-              <line x1="740" y1="16" x2="740" y2="190" stroke-dasharray="3 3"/>
-            </g>
 
-            <rect x="20" y="16" width="240" height="174" fill="#60a5fa" fill-opacity="0.025"/>
-            <rect x="260" y="16" width="260" height="174" fill="#f0b429" fill-opacity="0.025"/>
-            <rect x="520" y="16" width="220" height="174" fill="#22c58b" fill-opacity="0.025"/>
-            <rect x="740" y="16" width="200" height="174" fill="#3b82f6" fill-opacity="0.03"/>
+        <!-- Panel 2: Risk Management -->
+        <div class="ledger-frame overflow-hidden flex flex-col">
+          <div class="flex items-center justify-between gap-2 px-4 py-2.5 bg-[#121822] border-b border-[#222b38]">
+            <h2 class="text-xs font-semibold text-[#f1f5f9]">② 怎么风控（以开仓价为基准）</h2>
+            <span class="text-[11px] font-mono text-[#8ab8ff]">1h 止损 + 10s ATR 保本</span>
+          </div>
+          <div class="bg-[#0b0e13] px-3 py-2">
+            <svg viewBox="0 0 460 190" class="w-full h-auto block font-sans" role="img" aria-label="以开仓价为基准的1h防守止损线与3.0倍ATR激活、0.6倍ATR保本安全线示意图">
+              <!-- Entry baseline -->
+              <line x1="16" y1="130" x2="444" y2="130" stroke="#4b5c75" stroke-width="1" stroke-dasharray="3 3"/>
+              <text x="442" y="124" text-anchor="end" fill="#9fb0c5" font-size="10.5">开仓价基准</text>
 
-            <g class="font-sans" font-size="10.5">
-              <text x="32" y="28" fill="#8ab8ff" font-weight="600"><tspan class="font-mono">STEP 01</tspan> · 4h/1h 趋势定势</text>
-              <text x="272" y="28" fill="#f5c451" font-weight="600"><tspan class="font-mono">STEP 02</tspan> · 15m 画线收敛</text>
-              <text x="532" y="28" fill="#38d99f" font-weight="600"><tspan class="font-mono">STEP 03</tspan> · 15m 突破 / 1h 防守</text>
-              <text x="752" y="28" fill="#8ab8ff" font-weight="600"><tspan class="font-mono">STEP 04</tspan> · ATR 动态保本</text>
-            </g>
+              <!-- +3.0x ATR activation line (well ABOVE entry) -->
+              <line x1="16" y1="42" x2="444" y2="42" stroke="#3b82f6" stroke-width="1.2" stroke-dasharray="4 3"/>
+              <text x="442" y="34" text-anchor="end" fill="#8ab8ff" font-size="11" font-weight="600"><tspan class="font-mono">+3.0×ATR</tspan> 触发激活</text>
 
-            <line x1="540" y1="68" x2="936" y2="68" stroke="#3b82f6" stroke-width="1" stroke-dasharray="3 3" opacity="0.85"/>
-            <text x="932" y="82" text-anchor="end" fill="#8ab8ff" class="font-sans" font-size="10"><tspan class="font-mono">3.0×ATR</tspan> 激活</text>
+              <!-- +0.6x ATR breakeven lock line (ABOVE entry, turns on AFTER activation) -->
+              <line x1="214" y1="100" x2="444" y2="100" stroke="#22c58b" stroke-width="1.8"/>
+              <text x="442" y="93" text-anchor="end" fill="#38d99f" font-size="11" font-weight="600"><tspan class="font-mono">+0.6×ATR</tspan> 保本锁利线</text>
 
-            <line x1="540" y1="112" x2="936" y2="112" stroke="#22c58b" stroke-width="1.4"/>
-            <text x="932" y="107" text-anchor="end" fill="#38d99f" class="font-sans" font-size="10" font-weight="600"><tspan class="font-mono">0.6×ATR</tspan> 保本安全线</text>
+              <!-- Vertical connector showing activation enables lock line -->
+              <line x1="214" y1="48" x2="214" y2="96" stroke="#3b82f6" stroke-width="1" stroke-dasharray="2 2"/>
 
-            <!-- Price path -->
-            <polyline points="32,162 96,138 158,112 220,76 260,82 310,126 362,96 416,136 468,112 520,124" fill="none" stroke="#9fb0c5" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
-            <polyline points="520,124 556,108 602,118 652,88 696,94 748,64 804,48 860,62 918,40" fill="none" stroke="#22c58b" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+              <!-- 1h defense stop-loss line (BELOW entry) -->
+              <line x1="24" y1="172" x2="236" y2="138" stroke="#f25565" stroke-width="1.8"/>
+              <text x="24" y="185" fill="#f8717e" font-size="10.5" font-weight="600"><tspan class="font-mono">1h</tspan> 防守线（1h 收盘跌破无条件止损）</text>
 
-            <!-- 15m descending entry line -->
-            <line x1="214" y1="72" x2="578" y2="132" stroke="#f0b429" stroke-width="1.8" stroke-dasharray="5 3"/>
-            <text x="355" y="84" fill="#f5c451" class="font-sans" font-size="10" transform="rotate(9 355 84)"><tspan class="font-mono">15m</tspan> 入场线 (空单则画上升线)</text>
+              <!-- Price trajectory from entry through activation -->
+              <polyline points="36,130 92,118 144,124 214,42 292,26 352,66 426,34" fill="none" stroke="#22c58b" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
 
-            <!-- 1h ascending defense line -->
-            <line x1="490" y1="158" x2="775" y2="96" stroke="#f25565" stroke-width="1.6"/>
-            <text x="640" y="148" fill="#f8717e" class="font-sans" font-size="10" transform="rotate(-12 640 148)"><tspan class="font-mono">1h</tspan> 防守止损线 (收盘跌破离场)</text>
-
-            <!-- Breakout point -->
-            <circle cx="556" cy="108" r="5" fill="#22c58b" fill-opacity="0.25"/>
-            <circle cx="556" cy="108" r="3" fill="#22c58b"/>
-            <text x="556" y="180" text-anchor="middle" fill="#38d99f" class="font-sans" font-size="10.5" font-weight="600"><tspan class="font-mono">15m</tspan> 实体突破入场</text>
-            <line x1="556" y1="114" x2="556" y2="166" stroke="#22c58b" stroke-width="1" stroke-dasharray="2 2"/>
-
-            <!-- ATR activation point -->
-            <circle cx="748" cy="64" r="4.5" fill="#3b82f6" fill-opacity="0.28"/>
-            <circle cx="748" cy="64" r="2.8" fill="#60a5fa"/>
-            <text x="748" y="182" text-anchor="middle" fill="#8ab8ff" class="font-sans" font-size="10"><tspan class="font-mono">10s</tspan> ATR 保本激活</text>
-            <line x1="748" y1="70" x2="748" y2="168" stroke="#3b82f6" stroke-width="1" stroke-dasharray="2 2" opacity="0.65"/>
-          </svg>
+              <!-- Entry dot -->
+              <circle cx="36" cy="130" r="3.5" fill="#f1f5f9"/>
+              <!-- Activation dot -->
+              <circle cx="214" cy="42" r="7" fill="#3b82f6" fill-opacity="0.24"/>
+              <circle cx="214" cy="42" r="3.5" fill="#60a5fa"/>
+            </svg>
+          </div>
+          <div class="px-4 py-2.5 bg-[#0e131b] border-t border-[#1c2532] flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#9fb0c5]">
+            <span><span class="font-mono text-[#f8717e] font-semibold">向下止损</span> 破 <span class="font-mono text-[#f1f5f9]">1h</span> 防守线离场</span>
+            <span><span class="font-mono text-[#38d99f] font-semibold">向上保本</span> 涨破 <span class="font-mono text-[#f1f5f9]">+3.0×ATR</span> 后回踩 <span class="font-mono text-[#f1f5f9]">+0.6×ATR</span> 锁利</span>
+          </div>
         </div>
       </section>
 
-      <!-- Execution Schedule + Quant Risk Matrix -->
+      <!-- Execution Rules + Quant Risk Matrix -->
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
         <section aria-labelledby="execution-steps-heading" class="lg:col-span-7 ledger-frame overflow-hidden flex flex-col">
           <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#121822] border-b border-[#222b38]">
-            <h2 id="execution-steps-heading" class="text-xs font-semibold text-[#f1f5f9]">主流趋势双向四步执行时刻表</h2>
+            <h2 id="execution-steps-heading" class="text-xs font-semibold text-[#f1f5f9]">四条核心执行与告警规则</h2>
           </div>
 
           <ol class="step-timeline divide-y divide-[#1c2532]">
             <li class="p-4 sm:px-5 grid grid-cols-[106px_1fr] sm:grid-cols-[124px_1fr] gap-3 sm:gap-4">
               <div class="step-spine pl-5 font-sans">
-                <span class="w-2.5 h-2.5 rounded-full bg-[#f0b429] border-2 border-[#0b0e13] absolute left-0 top-1 z-10" aria-hidden="true"></span>
-                <div class="text-xs font-bold font-mono text-[#f5c451]">STEP 01</div>
-                <div class="text-[11px] text-[#7f91a8] mt-0.5 whitespace-nowrap">多周期定势</div>
-              </div>
-              <div class="space-y-1">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <h3 class="text-sm font-semibold text-[#f1f5f9]">白名单多周期结构扫描</h3>
-                  <span class="font-sans text-[11px] text-[#9fb0c5]">仅看板定势</span>
-                </div>
-                <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[66ch]">
-                  对 BTC / ETH / ZEC 扫描 15m/1h/4h/1d EMA(5/10) 与 ADX(14)、效率比 ER(20)。仅在「流畅多/空」或「4h顺势1h回踩」阶段准备交易，震荡观望区管住手。
-                </p>
-              </div>
-            </li>
-
-            <li class="p-4 sm:px-5 grid grid-cols-[106px_1fr] sm:grid-cols-[124px_1fr] gap-3 sm:gap-4">
-              <div class="step-spine pl-5 font-sans">
-                <span class="w-2.5 h-2.5 rounded-full bg-[#3b82f6] border-2 border-[#0b0e13] absolute left-0 top-1 z-10" aria-hidden="true"></span>
-                <div class="text-xs font-bold font-mono text-[#8ab8ff]">STEP 02</div>
-                <div class="text-[11px] text-[#7f91a8] mt-0.5 whitespace-nowrap">15m 人工画线</div>
-              </div>
-              <div class="space-y-1">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <h3 class="text-sm font-semibold text-[#f1f5f9]">TradingView 15m 顺势对数画线</h3>
-                  <span class="font-sans text-[11px] text-[#9fb0c5]">斜率自动识别多空</span>
-                </div>
-                <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[66ch]">
-                  看多时在 15m 图连接回踩高点画<strong>下降趋势线</strong>；看空时连接反抽低点画<strong>上升趋势线</strong>。引擎自动按斜率区分多空方向，无需额外标注。
-                </p>
-              </div>
-            </li>
-
-            <li class="p-4 sm:px-5 grid grid-cols-[106px_1fr] sm:grid-cols-[124px_1fr] gap-3 sm:gap-4">
-              <div class="step-spine pl-5 font-sans">
                 <span class="w-2.5 h-2.5 rounded-full bg-[#22c58b] border-2 border-[#0b0e13] absolute left-0 top-1 z-10" aria-hidden="true"></span>
-                <div class="text-xs font-bold font-mono text-[#38d99f]">STEP 03</div>
-                <div class="text-[11px] text-[#7f91a8] mt-0.5 whitespace-nowrap">开单信号确认</div>
+                <div class="text-xs font-bold font-mono text-[#38d99f]">开单信号 01</div>
+                <div class="text-[11px] text-[#7f91a8] mt-0.5 whitespace-nowrap">每 <span class="font-mono">1m</span> 收盘</div>
               </div>
               <div class="space-y-1">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <h3 class="text-sm font-semibold text-[#f1f5f9]">五周期共振与 15m 突破双开单信号</h3>
-                  <span class="font-sans text-[11px] text-[#9fb0c5]">开多 / 开空即时推送</span>
+                  <h3 class="text-sm font-semibold text-[#f1f5f9]">五周期 EMA(5/10) 趋势共振</h3>
+                  <span class="font-sans text-[11px] text-[#9fb0c5]">边缘触发 · 无冷却</span>
                 </div>
                 <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[66ch]">
-                  仅在两类开单信号出现时推送微信：① <strong>4h / 1h / 15m / 5m / 1m 五周期 EMA(5/10) 收盘同向共振</strong>（每 1m 收盘检测，不含 1d，无冷却边缘触发）；② <strong>15m 趋势线实体收盘穿越</strong>（下降线站上开多 / 上升线跌破开空）。入场后在 1h 图顺势补画趋势防守线。
+                  对 BTC / ETH / ZEC 校验 <strong>4h / 1h / 15m / 5m / 1m</strong> 已收盘 K 线方向（<code>1d</code> 仅在驾驶舱作参考，不参与告警）：5 周期全多推做多信号，全空推做空信号；破坏后再次集齐立即重推。
+                </p>
+              </div>
+            </li>
+
+            <li class="p-4 sm:px-5 grid grid-cols-[106px_1fr] sm:grid-cols-[124px_1fr] gap-3 sm:gap-4">
+              <div class="step-spine pl-5 font-sans">
+                <span class="w-2.5 h-2.5 rounded-full bg-[#f0b429] border-2 border-[#0b0e13] absolute left-0 top-1 z-10" aria-hidden="true"></span>
+                <div class="text-xs font-bold font-mono text-[#f5c451]">开单信号 02</div>
+                <div class="text-[11px] text-[#7f91a8] mt-0.5 whitespace-nowrap">每 <span class="font-mono">15m</span> 收盘</div>
+              </div>
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h3 class="text-sm font-semibold text-[#f1f5f9]">TradingView 15m 趋势线实体破位</h3>
+                  <span class="font-sans text-[11px] text-[#9fb0c5]">斜率自动区分多空</span>
+                </div>
+                <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[66ch]">
+                  在 TV 15m 图画对数趋势线，支持同币种同时挂上升线与下降线。每 15 分钟收盘校验严格穿越：下降线站上推做多，上升线跌破推做空。
                 </p>
               </div>
             </li>
@@ -199,16 +197,33 @@
             <li class="p-4 sm:px-5 grid grid-cols-[106px_1fr] sm:grid-cols-[124px_1fr] gap-3 sm:gap-4">
               <div class="step-spine pl-5 font-sans">
                 <span class="w-2.5 h-2.5 rounded-full bg-[#f25565] border-2 border-[#0b0e13] absolute left-0 top-1 z-10" aria-hidden="true"></span>
-                <div class="text-xs font-bold font-mono text-[#f8717e]">STEP 04</div>
-                <div class="text-[11px] text-[#7f91a8] mt-0.5 whitespace-nowrap"><span class="font-mono">1h</span> 止损 / <span class="font-mono">10s</span> 保本</div>
+                <div class="text-xs font-bold font-mono text-[#f8717e]">持仓风控 01</div>
+                <div class="text-[11px] text-[#7f91a8] mt-0.5 whitespace-nowrap">每 <span class="font-mono">1h</span> 整点</div>
               </div>
               <div class="space-y-1">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <h3 class="text-sm font-semibold text-[#f1f5f9]">1h 破线止损与 1h ATR 动态保本</h3>
-                  <span class="font-sans text-[11px] text-[#9fb0c5]">多空对称全覆盖</span>
+                  <h3 class="text-sm font-semibold text-[#f1f5f9]">1h 趋势防守线破位硬止损</h3>
+                  <span class="font-sans text-[11px] text-[#9fb0c5]">1h 优先 / 15m 兜底</span>
                 </div>
                 <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[66ch]">
-                  每小时整点 1h 收盘校验趋势防守线（多单跌破 / 空单上穿即止损，过滤 15m 毛刺）；同时每 10s 按建仓 1h ATR(14)% 自动巡检动态保本线。
+                  入场后在 1h 图补画防守线（未补画前自动沿用有效 15m 线兜底）。每小时整点 1h 收盘多单跌破或空单上穿即推送止损警报，过滤 15m 毛刺。
+                </p>
+              </div>
+            </li>
+
+            <li class="p-4 sm:px-5 grid grid-cols-[106px_1fr] sm:grid-cols-[124px_1fr] gap-3 sm:gap-4">
+              <div class="step-spine pl-5 font-sans">
+                <span class="w-2.5 h-2.5 rounded-full bg-[#3b82f6] border-2 border-[#0b0e13] absolute left-0 top-1 z-10" aria-hidden="true"></span>
+                <div class="text-xs font-bold font-mono text-[#8ab8ff]">持仓风控 02</div>
+                <div class="text-[11px] text-[#7f91a8] mt-0.5 whitespace-nowrap">每 <span class="font-mono">10s</span> 巡检</div>
+              </div>
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h3 class="text-sm font-semibold text-[#f1f5f9]">1h ATR(14) 动态移动保本</h3>
+                  <span class="font-sans text-[11px] text-[#9fb0c5]">多空对称自动锁利</span>
+                </div>
+                <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[66ch]">
+                  建仓时锁定当刻 1h ATR(14)%：浮盈冲过 <strong>+3.0×ATR</strong> 自动激活保本，随后回撤触及 <strong>+0.6×ATR</strong> 锁利线时立即推送离场提醒。
                 </p>
               </div>
             </li>
@@ -224,21 +239,21 @@
             <div class="p-4 space-y-1.5">
               <h3 class="text-xs font-semibold text-[#f1f5f9]">(symbol, side) 双向持仓隔离同步</h3>
               <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[60ch]">
-                同步币安 LONG 与 SHORT 全部实盘持仓，同时兼容单向反手与双向持仓模式；加减仓导致均价变化时自动重算并锁定新的 1h ATR 基准。
+                自动同步币安 LONG 与 SHORT 实盘持仓，兼容单向与双向模式；加减仓导致均价变化时自动重算并锁定新的 1h ATR 基准。
               </p>
             </div>
 
             <div class="p-4 space-y-1.5 bg-[#f25565]/[0.04]">
-              <h3 class="text-xs font-semibold text-[#f8717e]">1h 优先 / 15m 兜底防洗盘止损</h3>
+              <h3 class="text-xs font-semibold text-[#f8717e]">TV 拖拽画线自动跟进</h3>
               <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[60ch]">
-                优先绑定 TV 1h 防守线；若刚入场尚未画 1h 线，自动回退 15m 入场线并按 1h 收盘校验止损，画好 1h 线后自动升级，绝不裸奔。
+                在 TradingView 上调整防守线坐标后，守护进程 1 分钟内自动同步最新坐标并重校安全状态，画好 1h 线后自动替换 15m 兜底线。
               </p>
             </div>
 
             <div class="p-4 space-y-1.5 bg-[#22c58b]/[0.04]">
               <h3 class="text-xs font-semibold text-[#38d99f]">1h ATR(14) 自适应波动率保本</h3>
               <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[60ch]">
-                BTC（低波）自动采用更紧凑的保本门槛（约 +1.8% 锁 +0.36%），ZEC（高波）自动放宽（约 +4.8% 锁 +0.96%），避免一刀切。
+                BTC（低波）自动采用更紧凑的保本门槛（约 +1.8% 锁 +0.36%），ZEC（高波）自动放宽（最高封顶 +8.0% 锁 +2.0%），避免一刀切。
               </p>
             </div>
 
@@ -253,16 +268,16 @@
                   <dd class="text-[#f1f5f9] mt-0.5 font-semibold font-mono">BTC · ETH · ZEC</dd>
                 </div>
                 <div class="bg-[#0e131b] px-4 py-2.5">
-                  <dt class="text-[#7f91a8]">趋势流畅过滤</dt>
-                  <dd class="text-[#8ab8ff] mt-0.5 font-semibold font-mono">ADX≥20 / ER≥0.30</dd>
+                  <dt class="text-[#7f91a8]">五周期共振</dt>
+                  <dd class="text-[#38d99f] mt-0.5 font-semibold font-mono">4h·1h·15m·5m·1m</dd>
                 </div>
                 <div class="bg-[#0e131b] px-4 py-2.5">
-                  <dt class="text-[#7f91a8]">入场 / 止损周期</dt>
-                  <dd class="text-[#f8717e] mt-0.5 font-semibold font-mono">15m 入场 · 1h 止损</dd>
+                  <dt class="text-[#7f91a8]">画线入场 / 止损</dt>
+                  <dd class="text-[#f8717e] mt-0.5 font-semibold font-mono">15m 破位 · 1h 止损</dd>
                 </div>
                 <div class="bg-[#0e131b] px-4 py-2.5">
                   <dt class="text-[#7f91a8]">ATR 激活门槛</dt>
-                  <dd class="text-[#38d99f] mt-0.5 font-semibold font-mono">3.0×ATR [1.5%~8%]</dd>
+                  <dd class="text-[#8ab8ff] mt-0.5 font-semibold font-mono">3.0×ATR [1.5%~8%]</dd>
                 </div>
                 <div class="bg-[#0e131b] px-4 py-2.5">
                   <dt class="text-[#7f91a8]">ATR 保本锁利</dt>
