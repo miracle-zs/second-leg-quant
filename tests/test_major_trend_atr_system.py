@@ -1114,6 +1114,7 @@ assert.ok(cockpitEl.innerHTML.includes('15m 上升线'), 'Expected 15m ascending
 assert.ok(cockpitEl.innerHTML.includes('1h 上升线'), 'Expected 1h TV drawing chip on BTC card');
 assert.ok(cockpitEl.innerHTML.includes('15m 未画线'), 'Expected unsynced placeholder on ETH/ZEC cards');
 assert.ok(cockpitEl.innerHTML.includes('1h风控图'), 'Expected embedded position strip with 1h风控图 in ETH cockpit card');
+assert.ok(cockpitEl.innerHTML.includes('@ $3200.00') && cockpitEl.innerHTML.includes('峰值'), 'Expected entry price & peak gain label in cockpit position strip');
 assert.ok(cockpitEl.innerHTML.includes('1h巡检'), 'Expected 1h defense badge in cockpit position strip');
 
 // Verify cockpit summary badge & live price flash + live multi-trendline distance update
@@ -1226,7 +1227,7 @@ SC.renderSignalSeriesGrid(
   new Map([['BTCUSDT', mockSigs.slice(0, 2)], ['ZECUSDT', []]]),
   { sideFilter: 'ALL', hours: 48, nowMs: 1796541500000 + 180000 }
 );
-assert.ok(sigGridEl.innerHTML.includes('做多新高 ↑') && sigGridEl.innerHTML.includes('3m前') && sigGridEl.innerHTML.includes('近 48h 暂无信号'), 'Expected signal series cards, age tag & empty state');
+assert.ok(sigGridEl.innerHTML.includes('做多新高 ↑') && sigGridEl.innerHTML.includes('3m前') && sigGridEl.innerHTML.includes('近 48h 暂无信号') && sigGridEl.innerHTML.includes('btn-signal-open-kline'), 'Expected signal series cards, age tag, clickable title & empty state');
 
 // 3. Test account-tables.js bidirectional SHORT monitoring, missing-ATR transparency, 1h chart chip & clickable attribution
 const T = sandbox.SecondLegAccountTables;

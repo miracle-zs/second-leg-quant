@@ -141,6 +141,7 @@
       hours = 48,
       pricesBySym = null,
       nowMs = Date.now(),
+      onSelectSignal = null,
     } = opts || {};
     const windowMs = Math.max(1, Number(hours) || 48) * 3600 * 1000;
     const axisMaxX = Number.isFinite(nowMs) ? nowMs : Date.now();
@@ -174,7 +175,7 @@
       return `<article class="ledger-frame overflow-hidden flex flex-col">
         <div class="flex items-center justify-between gap-2 px-3.5 py-2 bg-[#121822] border-b border-[#222b38]">
           <div class="flex items-center gap-2 min-w-0">
-            <span class="text-xs font-bold font-mono text-[#f1f5f9]">${base}</span>
+            <button type="button" class="btn-signal-open-kline text-xs font-bold font-mono text-[#f1f5f9] hover:text-[#8ab8ff] transition-colors" data-sym="${safeSym}" title="点击打开 ${safeSym} K 线图查看信号标记">${base}</button>
             ${badgeHtml}
             ${ageHtml}
           </div>
@@ -254,11 +255,24 @@
           c.lineTo(chartArea.right, yPos);
           c.stroke();
           c.setLineDash([]);
-          c.fillStyle = '#8ab8ff';
+          const label = `现价 ${formatCompactAxisPrice(validPrice)}`;
           c.font = 'bold 10px "JetBrains Mono", monospace';
+          const textW = c.measureText(label).width;
+          const padX = 5;
+          const boxW = textW + padX * 2;
+          const boxH = 15;
+          const boxX = Math.max(chartArea.left + 2, chartArea.right - boxW - 4);
+          let boxY = yPos - boxH - 3;
+          if (boxY < chartArea.top + 2) boxY = Math.min(chartArea.bottom - boxH - 2, yPos + 3);
+          c.fillStyle = 'rgba(11, 14, 19, 0.9)';
+          c.fillRect(boxX, boxY, boxW, boxH);
+          c.strokeStyle = 'rgba(138, 184, 255, 0.45)';
+          c.lineWidth = 1;
+          c.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
+          c.fillStyle = '#8ab8ff';
           c.textAlign = 'left';
-          const labelY = yPos - 4 < chartArea.top + 10 ? yPos + 11 : yPos - 4;
-          c.fillText(`现价 ${formatCompactAxisPrice(validPrice)}`, chartArea.left + 4, labelY);
+          c.textBaseline = 'middle';
+          c.fillText(label, boxX + padX, boxY + boxH / 2 + 0.5);
           c.restore();
         },
       };
@@ -272,6 +286,19 @@
           maintainAspectRatio: false,
           animation: false,
           interaction: { mode: 'nearest', intersect: false },
+          onHover: (event, elements) => {
+            const target = event && event.native && event.native.target;
+            if (target && target.style) {
+              target.style.cursor = elements && elements.length > 0 && typeof onSelectSignal === 'function' ? 'pointer' : 'default';
+            }
+          },
+          onClick: (_event, elements) => {
+            if (typeof onSelectSignal !== 'function' || !elements || !elements.length) return;
+            const first = elements[0];
+            const ds = datasets[first.datasetIndex];
+            const pt = ds && ds.data ? ds.data[first.index] : null;
+            if (pt) onSelectSignal(sym, pt);
+          },
           plugins: {
             legend: { display: false },
             tooltip: {

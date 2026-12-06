@@ -235,6 +235,7 @@
         peakGainPct = peakGainPct === null ? g : Math.max(peakGainPct, g);
       }
 
+      const entryStr = entryNum !== null ? `@ $${formatCryptoPrice(entryNum)}` : '';
       let atrStatusHtml;
       if (p.trailing_stop_triggered) {
         const stopStr = isFiniteNum(p.trailing_stop_price) && Number(p.trailing_stop_price) > 0
@@ -245,7 +246,7 @@
         const progressPct = peakGainPct !== null ? Math.max(0, Math.min(100, (peakGainPct / actPct) * 100)) : 0;
         const isWarm = peakGainPct !== null && peakGainPct >= actPct * 0.65;
         const label = peakGainPct !== null ? `${formatSignedPct(peakGainPct, 1)} / +${actPct.toFixed(1)}%` : `目标 +${actPct.toFixed(1)}%`;
-        atrStatusHtml = `<span class="inline-flex items-center gap-1.5"><span class="${isWarm ? 'text-[#f5c451] font-semibold' : 'text-[#9fb0c5]'}">${escapeHtml(label)}</span><span class="w-10 h-1 bg-[#1c2532] rounded-[1px] overflow-hidden inline-block align-middle"><span class="block h-full ${isWarm ? 'bg-[#f0b429]' : 'bg-[#3b82f6]'}" style="width: ${progressPct.toFixed(1)}%"></span></span></span>`;
+        atrStatusHtml = `<span class="inline-flex items-center gap-1.5">峰值 <span class="${isWarm ? 'text-[#f5c451] font-semibold' : 'text-[#9fb0c5]'}">${escapeHtml(label)}</span><span class="w-10 h-1 bg-[#1c2532] rounded-[1px] overflow-hidden inline-block align-middle"><span class="block h-full ${isWarm ? 'bg-[#f0b429]' : 'bg-[#3b82f6]'}" style="width: ${progressPct.toFixed(1)}%"></span></span></span>`;
       } else {
         atrStatusHtml = '<span class="text-[#f5c451]">ATR 待同步</span>';
       }
@@ -264,18 +265,19 @@
         defenseBadge = '<span class="text-[#8ab8ff]">15m兜底</span>';
       }
 
-      return `<div class="cockpit-pos-strip px-2.5 py-2 rounded-[4px] bg-[#0e1520] border border-[#283446] flex flex-col gap-1.5 text-[11px]">
+      return `<div class="cockpit-pos-strip px-2.5 py-1.5 rounded-[4px] bg-[#0e1520] border border-[#283446] flex flex-col gap-1 text-[11px]">
         <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5 font-mono tabular-nums">
+          <div class="flex items-center gap-1.5 font-mono tabular-nums min-w-0 flex-wrap">
             ${sideBadge}
             ${levStr ? `<span class="text-[#9fb0c5]">${escapeHtml(levStr)}</span>` : ''}
+            ${entryStr ? `<span class="text-[#7f91a8] text-[10px]">${escapeHtml(entryStr)}</span>` : ''}
             <span class="font-bold ${pnlCls}">${escapeHtml(formatSignedUsdCompact(upnl))}</span>
             <span class="text-[10px] ${pnlCls}">(${escapeHtml(roeStr)})</span>
           </div>
-          <button type="button" class="btn-preview-pos-kline row-kline-chip" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-side="${escapeHtml(side)}" title="打开 ${safeSym} ${escapeHtml(side)} 1h 风控图">1h风控图</button>
+          <button type="button" class="btn-preview-pos-kline row-kline-chip shrink-0" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-side="${escapeHtml(side)}" title="打开 ${safeSym} ${escapeHtml(side)} 1h 风控图">1h风控图</button>
         </div>
         <div class="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-[#9fb0c5]">
-          <div>保本 ${atrStatusHtml}</div>
+          <div>${atrStatusHtml}</div>
           <div>${defenseBadge}</div>
         </div>
       </div>`;
@@ -391,12 +393,12 @@
           </div>
         </div>
 
-        <div class="mt-auto flex items-center justify-between gap-2 flex-wrap pt-2.5 border-t border-[#1c2532]">
-          <div class="flex items-center gap-1.5 flex-wrap">
+        <div class="mt-auto flex items-center justify-between gap-2 pt-2.5 border-t border-[#1c2532]">
+          <div class="flex items-center gap-1.5 flex-wrap min-w-0">
             ${tl15Html}
             ${tl1hHtml}
           </div>
-          <div class="flex items-center gap-1.5 shrink-0 ml-auto">
+          <div class="flex items-center gap-1.5 shrink-0">
             <a href="${escapeHtml(tv15Url)}" target="_blank" rel="noopener noreferrer" class="cockpit-btn cockpit-btn-tv" title="在 TradingView 15m 画入场线"><span>TV 15m</span>${EXT_ARROW_SVG}</a>
             <a href="${escapeHtml(tv1hUrl)}" target="_blank" rel="noopener noreferrer" class="cockpit-btn cockpit-btn-tv" title="在 TradingView 1h 画防守线"><span>TV 1h</span>${EXT_ARROW_SVG}</a>
           </div>

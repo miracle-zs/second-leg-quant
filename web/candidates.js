@@ -166,6 +166,10 @@
       hours: signalHoursWindow,
       pricesBySym,
       nowMs: Date.now(),
+      onSelectSignal: (sym, pt) => {
+        const interval = pt && pt.signal_type === 'BREAKOUT_15M' ? '15m' : '5m';
+        openCandidateChartModal(sym, getTvSymbol(sym), null, interval);
+      },
     });
   }
 
@@ -610,6 +614,15 @@
     const nextItem = candidatesState[nextIdx];
     const keepInterval = typeof KlineModal.getCurrentInterval === 'function' ? KlineModal.getCurrentInterval() : undefined;
     openCandidateChartModal(nextItem.symbol, getTvSymbol(nextItem.symbol), null, keepInterval);
+  }
+
+  if (signalSeriesGrid) {
+    signalSeriesGrid.addEventListener('click', (e) => {
+      const btn = e.target.closest('.btn-signal-open-kline');
+      if (!btn) return;
+      const sym = btn.getAttribute('data-sym');
+      if (sym) openCandidateChartModal(sym, getTvSymbol(sym), btn, '15m');
+    });
   }
 
   if (cockpitGrid) {
