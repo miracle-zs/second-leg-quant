@@ -587,6 +587,61 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(alerts_m4[0]["direction"], "LONG")
         self.assertIn("五周期多头共振", mock_send.call_args[0][0])
 
+        # Verify live 5-TF resonance alerts were also recorded to SQLite signal_events
+        saved_sigs = db_store.load_signal_events(self.db_path)
+        self.assertEqual(
+            [(s["symbol"], s["direction"], s["signal_type"]) for s in saved_sigs],
+            [("ETHUSDT", "SHORT", "FIVE_TF_RESONANCE"), ("BTCUSDT", "LONG", "FIVE_TF_RESONANCE")],
+        )
+
+    def test_backfill_five_tf_resonance_signals_replay_and_idempotency(self) -> None:
+        now_sec = 1_796_544_000
+        step_map = {"4h": 14400, "1h": 3600, "15m": 900, "5m": 300, "1m": 60}
+
+        def fake_range_fetcher(sym: str, iv: str, start_ms: int, end_ms: int, _limit: int):
+            step = step_map[iv]
+            start_s = (start_ms // 1000 // step) * step
+            end_s = (end_ms // 1000 // step) * step
+            n_bars = max(0, (end_s - start_s) // step)
+            if iv != "1m":
+                # Higher TFs steadily trending UP (all BULL)
+                closes = [100.0 + i * 0.5 for i in range(n_bars)]
+            else:
+                # 1m: first half flat (NEUTRAL), then surges up (BULL -> triggers LONG #1),
+                # then dips/flattens (NEUTRAL), then surges higher (BULL -> triggers LONG #2)
+                closes = []
+                price = 100.0
+                mid_start = max(65, n_bars - 90)
+                for i in range(n_bars):
+                    if i < mid_start:
+                        price = 100.0
+                    elif i < mid_start + 25:
+                        price += 0.6
+                    elif i < mid_start + 55:
+                        price = 115.0  # flattens EMA5/EMA10 -> NEUTRAL
+                    else:
+                        price += 0.8   # breaks higher -> 2nd LONG signal at higher price!
+                    closes.append(price)
+            return _make_ohlc_bars(closes, start_ts=start_s, step_sec=step)
+
+        res1 = arc.backfill_five_tf_resonance_signals(
+            self.db_path, watchlist=["BTCUSDT"], hours=2, now_ts=now_sec, candle_fetcher=fake_range_fetcher
+        )
+        self.assertGreaterEqual(res1["total_found"], 2)
+        self.assertEqual(res1["total_inserted"], res1["total_found"])
+
+        loaded = db_store.load_signal_events(self.db_path, symbol="BTCUSDT")
+        self.assertEqual(len(loaded), res1["total_found"])
+        self.assertTrue(all(s["direction"] == "LONG" for s in loaded))
+        self.assertGreater(loaded[-1]["price"], loaded[0]["price"], "2nd LONG signal should occur at a higher price")
+
+        # Repeat backfill must be 100% idempotent (0 new inserts)
+        res2 = arc.backfill_five_tf_resonance_signals(
+            self.db_path, watchlist=["BTCUSDT"], hours=2, now_ts=now_sec, candle_fetcher=fake_range_fetcher
+        )
+        self.assertEqual(res2["total_inserted"], 0)
+        self.assertEqual(len(db_store.load_signal_events(self.db_path, symbol="BTCUSDT")), len(loaded))
+
     def test_five_tf_resonance_bucket_cache_snapshots_and_error_isolation(self) -> None:
         state_store = tad.ResonanceStateStore(self.db_path)
         step_map = {"4h": 14400, "1h": 3600, "15m": 900, "5m": 300, "1m": 60}
@@ -850,7 +905,7 @@ sandbox.window = sandbox;
 sandbox.global = sandbox;
 vm.createContext(sandbox);
 
-for (const f of ['common.js', 'kline-modal.js', 'candidates-render.js', 'account-tables.js']) {
+for (const f of ['common.js', 'kline-modal.js', 'signal-charts.js', 'candidates-render.js', 'account-tables.js']) {
   vm.runInContext(fs.readFileSync(path.join(webDir, f), 'utf8'), sandbox, { filename: f });
 }
 sandbox.SecondLegCommon.setTvLayoutId('ig0LuDL8');
@@ -993,6 +1048,39 @@ fetchedUrls.length = 0;
 KM.open('BTCUSDT', 'BINANCE:BTCUSDT.P', null, { type: 'candidate', candidate: sample[0], drawings: btcDrawings }, { interval: '5m' });
 assert.strictEqual(KM.getCurrentInterval(), '5m');
 assert.ok(fetchedUrls[0].includes('interval=5m'), 'Expected direct 5m klines fetch when opening 5m modal');
+
+// 2b. Test K-line modal signal-to-bar mapping & SignalCharts trend continuation analysis
+const mockBars = [
+  { time: 1796540400000 },
+  { time: 1796541300000 },
+  { time: 1796542200000 },
+];
+const mockSigs = [
+  { symbol: 'BTCUSDT', direction: 'LONG', signal_type: 'FIVE_TF_RESONANCE', price: 90000, timestamp: 1796540500 },
+  { symbol: 'BTCUSDT', direction: 'LONG', signal_type: 'BREAKOUT_15M', price: 91200, timestamp: 1796541500 },
+  { symbol: 'BTCUSDT', direction: 'SHORT', signal_type: 'FIVE_TF_RESONANCE', price: 91000, timestamp: 1796542300 },
+];
+const mappedBars = KM.mapSignalsToVisibleBars(mockBars, mockSigs);
+assert.strictEqual(mappedBars.get(0).length, 1);
+assert.strictEqual(mappedBars.get(1)[0].signal_type, 'BREAKOUT_15M');
+assert.strictEqual(mappedBars.get(2)[0].direction, 'SHORT');
+
+const SC = sandbox.SecondLegSignalCharts;
+const longTrend = SC.analyzeSignalTrend(mockSigs.slice(0, 2));
+assert.strictEqual(longTrend.badgeText, '做多抬高 ↑');
+assert.strictEqual(longTrend.longCount, 2);
+assert.ok(longTrend.longSeries[1].deltaPct > 1.3);
+
+const shortTrend = SC.analyzeSignalTrend([
+  { symbol: 'ZECUSDT', direction: 'SHORT', signal_type: 'FIVE_TF_RESONANCE', price: 850, timestamp: 1796540500 },
+  { symbol: 'ZECUSDT', direction: 'SHORT', signal_type: 'FIVE_TF_RESONANCE', price: 820, timestamp: 1796542300 },
+]);
+assert.strictEqual(shortTrend.badgeText, '做空走低 ↓');
+assert.strictEqual(shortTrend.shortCount, 2);
+
+const sigGridEl = makeEl();
+SC.renderSignalSeriesGrid(sigGridEl, ['BTCUSDT', 'ZECUSDT'], new Map([['BTCUSDT', mockSigs.slice(0, 2)], ['ZECUSDT', []]]), { sideFilter: 'ALL', hours: 48 });
+assert.ok(sigGridEl.innerHTML.includes('做多抬高 ↑') && sigGridEl.innerHTML.includes('近 48h 暂无信号'), 'Expected signal series cards & empty state');
 
 // 3. Test account-tables.js bidirectional SHORT monitoring, missing-ATR transparency, 1h chart chip & clickable attribution
 const T = sandbox.SecondLegAccountTables;

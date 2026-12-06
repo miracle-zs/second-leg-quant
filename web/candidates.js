@@ -2,6 +2,7 @@
   const Common = window.SecondLegCommon;
   const Render = window.SecondLegCandidatesRender;
   const KlineModal = window.SecondLegKlineModal;
+  const SignalCharts = window.SecondLegSignalCharts;
   const {
     escapeHtml,
     isFiniteNum,
@@ -45,6 +46,12 @@
   let lastResonanceSig = null;
   const resonanceBySym = new Map();
 
+  let lastSignalsEtag = null;
+  let lastSignalsSig = null;
+  const signalsBySym = new Map();
+  let signalSideFilter = 'ALL';
+  let signalHoursWindow = 48;
+
   const prevPriceBySym = new Map();
   let currentVersion = null;
   let lastEtag = null;
@@ -58,6 +65,7 @@
   let accountPositionsController = null;
   let drawingsController = null;
   let resonanceController = null;
+  let signalsController = null;
   let versionCheckInFlight = null;
   let countdownTimer = null;
   let pollingActive = false;
@@ -106,6 +114,9 @@
   const poolUpdatedEl = document.getElementById('pool-updated-time');
   const cockpitGrid = document.getElementById('watchlist-cockpit-grid');
   const positionsSummaryEl = document.getElementById('watchlist-positions-summary');
+  const signalSeriesGrid = document.getElementById('signal-series-grid');
+  const signalSideBtns = document.querySelectorAll('.signal-side-btn');
+  const signalHoursBtns = document.querySelectorAll('.signal-hours-btn');
 
   function updateSyncIndicator(level, note) {
     if (syncStatusDot) {
@@ -136,6 +147,18 @@
 
   function renderCockpit() {
     renderCockpitCards(cockpitGrid, candidatesState, activePositionsBySym, drawingsBySym, Date.now(), resonanceBySym);
+    renderSignalSeries();
+  }
+
+  function renderSignalSeries() {
+    if (!SignalCharts || !signalSeriesGrid) return;
+    const symbols = candidatesState.length > 0
+      ? candidatesState.map((c) => c.symbol)
+      : Array.from(signalsBySym.keys());
+    SignalCharts.renderSignalSeriesGrid(signalSeriesGrid, symbols, signalsBySym, {
+      sideFilter: signalSideFilter,
+      hours: signalHoursWindow,
+    });
   }
 
   async function syncActivePositionsForCockpit() {
@@ -250,14 +273,56 @@
     }
   }
 
+  async function syncSignalsForCockpit({ force = false } = {}) {
+    if (signalsController) signalsController.abort();
+    const controller = new AbortController();
+    signalsController = controller;
+    try {
+      const headers = {};
+      if (!force && lastSignalsEtag) headers['If-None-Match'] = lastSignalsEtag;
+      const { notModified, etag, data } = await fetchJsonWithTimeout(
+        `api/signals?hours=${signalHoursWindow}&limit=600`,
+        { cache: 'no-store', headers, signal: controller.signal },
+        8000
+      );
+      if (controller.signal.aborted || notModified) return false;
+      if (etag) lastSignalsEtag = etag;
+      const list = data && Array.isArray(data.signals) ? data.signals : [];
+      const nextSig = JSON.stringify(list);
+      if (!force && nextSig === lastSignalsSig) return false;
+      lastSignalsSig = nextSig;
+      signalsBySym.clear();
+      list.forEach((sig) => {
+        if (!sig || typeof sig.symbol !== 'string') return;
+        const sym = sig.symbol.trim();
+        if (!sym) return;
+        const bucket = signalsBySym.get(sym) || [];
+        bucket.push(sig);
+        signalsBySym.set(sym, bucket);
+      });
+      return true;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return false;
+      console.warn('Cockpit signals sync skipped:', err);
+      return false;
+    } finally {
+      if (signalsController === controller) {
+        signalsController = null;
+      }
+    }
+  }
+
   async function syncOverlaysForCockpit() {
-    const [posChanged, drawChanged, resChanged] = await Promise.all([
+    const [posChanged, drawChanged, resChanged, sigChanged] = await Promise.all([
       syncActivePositionsForCockpit(),
       syncDrawingsForCockpit(),
       syncResonanceForCockpit(),
+      syncSignalsForCockpit(),
     ]);
     if ((posChanged || drawChanged || resChanged) && candidatesState.length > 0) {
       renderCockpit();
+    } else if (sigChanged) {
+      renderSignalSeries();
     }
   }
 
@@ -489,11 +554,12 @@
     }
     const candidate = candidatesState.find((c) => c.symbol === sym) || null;
     const drawings = drawingsBySym.get(sym) || null;
+    const signals = signalsBySym.get(sym) || [];
     KlineModal.open(
       sym,
       tvSym,
       triggerEl,
-      candidate ? { type: 'candidate', candidate, drawings } : undefined,
+      candidate ? { type: 'candidate', candidate, drawings, signals } : undefined,
       requestedInterval ? { interval: requestedInterval } : undefined
     );
   }
@@ -513,7 +579,8 @@
     if (typeof KlineModal.setNavMeta === 'function') {
       KlineModal.setNavMeta(modalPosIdx, allPos.length);
     }
-    KlineModal.open(sym, tvSym, triggerEl, { type: 'position', position: pos }, { interval: '1h' });
+    const signals = signalsBySym.get(sym) || [];
+    KlineModal.open(sym, tvSym, triggerEl, { type: 'position', position: pos, signals }, { interval: '1h' });
   }
 
   function navigateModalSymbol(delta) {
@@ -598,6 +665,7 @@
     if (accountPositionsController) { accountPositionsController.abort(); accountPositionsController = null; }
     if (drawingsController) { drawingsController.abort(); drawingsController = null; }
     if (resonanceController) { resonanceController.abort(); resonanceController = null; }
+    if (signalsController) { signalsController.abort(); signalsController = null; }
     setButtonBusy(syncBtn, false);
   }
 
@@ -632,6 +700,37 @@
   }
 
   if (syncBtn) syncBtn.addEventListener('click', () => syncBinancePool({ manual: true }));
+
+  const updateToggleGroup = (btns, activeAttr, activeVal) => {
+    btns.forEach((btn) => {
+      const isActive = btn.getAttribute(activeAttr) === String(activeVal);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      btn.className = btn.className
+        .replace(/bg-\[#192231\]|text-\[#f1f5f9\]|font-semibold|hover:bg-\[#151c27\]|text-\[#9fb0c5\]/g, '')
+        .trim() + (isActive ? ' bg-[#192231] text-[#f1f5f9] font-semibold' : ' hover:bg-[#151c27] text-[#9fb0c5]');
+    });
+  };
+
+  signalSideBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextSide = btn.getAttribute('data-signal-side') || 'ALL';
+      if (nextSide === signalSideFilter) return;
+      signalSideFilter = nextSide;
+      updateToggleGroup(signalSideBtns, 'data-signal-side', signalSideFilter);
+      renderSignalSeries();
+    });
+  });
+
+  signalHoursBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextHours = Number(btn.getAttribute('data-signal-hours') || 48);
+      if (!Number.isFinite(nextHours) || nextHours === signalHoursWindow) return;
+      signalHoursWindow = nextHours;
+      lastSignalsEtag = null;
+      updateToggleGroup(signalHoursBtns, 'data-signal-hours', signalHoursWindow);
+      syncSignalsForCockpit({ force: true }).then(() => renderSignalSeries());
+    });
+  });
 
   restoreUiState();
   if (KlineModal) {

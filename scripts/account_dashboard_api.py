@@ -893,6 +893,59 @@ def create_handler(
                 )
                 return
 
+            if path == "/api/signals":
+                qs = parse_qs(parsed.query, keep_blank_values=True)
+                raw_symbols = qs.get("symbol") or [""]
+                raw_hours = qs.get("hours") or ["168"]
+                raw_limits = qs.get("limit") or ["600"]
+                if len(raw_symbols) > 1 or len(raw_hours) > 1 or len(raw_limits) > 1:
+                    self._send_json_error(400, "Invalid signals parameters", send_body=send_body)
+                    return
+                sym_filter = raw_symbols[0].strip().upper()
+                if sym_filter and not _is_valid_symbol(sym_filter):
+                    self._send_json_error(400, "Invalid symbol parameter", send_body=send_body)
+                    return
+                hours_str = raw_hours[0].strip()
+                limit_str = raw_limits[0].strip()
+                if not (hours_str.isascii() and hours_str.isdigit()) or not (limit_str.isascii() and limit_str.isdigit()):
+                    self._send_json_error(400, "Invalid numeric parameters", send_body=send_body)
+                    return
+                hours_val = int(hours_str)
+                limit_val = int(limit_str)
+                if hours_val > 720 or not (1 <= limit_val <= 2000):
+                    self._send_json_error(400, "Invalid signals range", send_body=send_body)
+                    return
+                since_ts = int(time.time()) - hours_val * 3600 if hours_val > 0 else None
+                try:
+                    signals = db_store.load_signal_events(
+                        database,
+                        symbol=sym_filter or None,
+                        since_ts=since_ts,
+                        limit=limit_val,
+                    )
+                except sqlite3.Error as exc:
+                    self.log_error("SQLite error reading signal_events: %s", exc)
+                    self._send_json_error(500, "Database error", send_body=send_body)
+                    return
+                updated_at = signals[-1]["triggered_at"] if signals else None
+                payload = {
+                    "updated_at": updated_at,
+                    "signals": signals,
+                }
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                gz_body = _maybe_gzip(body)
+                etag, gz_etag = _etag_pair(body, gz_body)
+                self._send_cached_response(
+                    body,
+                    gz_body,
+                    "application/json; charset=utf-8",
+                    etag,
+                    gz_etag,
+                    cache_control="no-cache",
+                    send_body=send_body,
+                )
+                return
+
             if path == "/api/resonance":
                 try:
                     res_state = db_store.load_resonance_state(database)

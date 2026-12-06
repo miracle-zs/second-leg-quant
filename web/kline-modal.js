@@ -33,6 +33,8 @@
   let modalVisibleBars = 120;
   let modalActiveEngine = 'native';
   let modalCandles = [];
+  let modalSignals = [];
+  let modalSignalsByBar = new Map();
   let modalHoverIndex = -1;
   let modalNavTotal = 0;
   let modalContext = null;
@@ -340,7 +342,8 @@
       const ids15 = d && Array.isArray(d.lines_15m) ? d.lines_15m.map((l) => (l && l.id) || '').join(',') : (d && d.line_15m ? d.line_15m.id : '');
       const ids1h = d && Array.isArray(d.lines_1h) ? d.lines_1h.map((l) => (l && l.id) || '').join(',') : (d && d.line_1h ? d.line_1h.id : '');
       const dKey = d ? `${ids15}|${ids1h}` : '';
-      return `cand:${c.symbol || ''}:${c.regime || ''}:${c.atr_1h_pct || ''}:${c.atr_activation_pct || ''}:${c.adx_1h || ''}:${c.funding_rate_4h_pct || ''}:${dKey}`;
+      const sCount = Array.isArray(ctx.signals) ? ctx.signals.length : 0;
+      return `cand:${c.symbol || ''}:${c.regime || ''}:${c.atr_1h_pct || ''}:${c.atr_activation_pct || ''}:${c.adx_1h || ''}:${c.funding_rate_4h_pct || ''}:${dKey}:s${sCount}`;
     }
     if (ctx.type === 'position' && ctx.position) {
       const p = ctx.position;
@@ -529,8 +532,11 @@
     volEl.className = 'text-[#9fb0c5]';
     footer.append(ema5El, ema10El, volEl);
 
-    modalTooltip.replaceChildren(header, ohlc, footer);
-    tooltipRefs = { timeEl, chgEl, oEl, hEl, lEl, cEl, ema5El, ema10El, volEl };
+    const signalEl = global.document.createElement('div');
+    signalEl.className = 'hidden mt-1 pt-1 border-t border-[#222b38] text-[10px] space-y-0.5';
+
+    modalTooltip.replaceChildren(header, ohlc, footer, signalEl);
+    tooltipRefs = { timeEl, chgEl, oEl, hEl, lEl, cEl, ema5El, ema10El, volEl, signalEl };
     return tooltipRefs;
   }
 
@@ -609,6 +615,47 @@
       if (item) parsed.push(item);
     }
     return parsed;
+  }
+
+  function mapSignalsToVisibleBars(visibleCandles, signals) {
+    const mapped = new Map();
+    if (!Array.isArray(visibleCandles) || visibleCandles.length === 0 || !Array.isArray(signals) || signals.length === 0) {
+      return mapped;
+    }
+    const n = visibleCandles.length;
+    const barDurMs = n >= 2 ? Math.max(1000, visibleCandles[1].time - visibleCandles[0].time) : 60000;
+    const firstMs = visibleCandles[0].time;
+    const lastEndMs = visibleCandles[n - 1].time + barDurMs;
+
+    for (let s = 0; s < signals.length; s += 1) {
+      const sig = signals[s];
+      if (!sig || typeof sig !== 'object') continue;
+      const rawTs = Number(sig.timestamp);
+      if (!Number.isFinite(rawTs) || rawTs <= 0) continue;
+      const tsMs = rawTs < 1e11 ? rawTs * 1000 : rawTs;
+      if (tsMs < firstMs || tsMs >= lastEndMs) continue;
+      let lo = 0;
+      let hi = n - 1;
+      let idx = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (visibleCandles[mid].time <= tsMs) {
+          idx = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      if (idx >= 0) {
+        const nextBoundary = idx + 1 < n ? visibleCandles[idx + 1].time : lastEndMs;
+        if (tsMs < nextBoundary) {
+          const bucket = mapped.get(idx) || [];
+          bucket.push(sig);
+          mapped.set(idx, bucket);
+        }
+      }
+    }
+    return mapped;
   }
 
   function renderModalBaseChart(ctx, visibleCandles, w, h) {
@@ -860,6 +907,59 @@
       }
     }
 
+    modalSignalsByBar = mapSignalsToVisibleBars(visibleCandles, modalSignals);
+    if (modalSignalsByBar.size > 0) {
+      ctx.save();
+      modalSignalsByBar.forEach((sigs, barIdx) => {
+        const c = visibleCandles[barIdx];
+        const x = barIdx * slot + slot / 2;
+        let hasLong = false;
+        let hasLongBreakout = false;
+        let hasShort = false;
+        let hasShortBreakout = false;
+        for (let k = 0; k < sigs.length; k += 1) {
+          const dir = String(sigs[k].direction || '').toUpperCase();
+          const isBo = String(sigs[k].signal_type || '').toUpperCase() === 'BREAKOUT_15M';
+          if (dir === 'LONG') {
+            hasLong = true;
+            if (isBo) hasLongBreakout = true;
+          } else if (dir === 'SHORT') {
+            hasShort = true;
+            if (isBo) hasShortBreakout = true;
+          }
+        }
+        const triHalf = Math.min(5.5, Math.max(3.5, slot * 0.34));
+        const triH = triHalf * 1.45;
+        if (hasLong) {
+          const tipY = Math.min(priceH - triH - 3, getY(c.low) + 4);
+          ctx.beginPath();
+          ctx.moveTo(x, tipY);
+          ctx.lineTo(x - triHalf, tipY + triH);
+          ctx.lineTo(x + triHalf, tipY + triH);
+          ctx.closePath();
+          ctx.fillStyle = '#22c58b';
+          ctx.fill();
+          ctx.strokeStyle = hasLongBreakout ? '#f0b429' : '#0b0e13';
+          ctx.lineWidth = hasLongBreakout ? 1.3 : 1;
+          ctx.stroke();
+        }
+        if (hasShort) {
+          const tipY = Math.max(topPadding + triH + 3, getY(c.high) - 4);
+          ctx.beginPath();
+          ctx.moveTo(x, tipY);
+          ctx.lineTo(x - triHalf, tipY - triH);
+          ctx.lineTo(x + triHalf, tipY - triH);
+          ctx.closePath();
+          ctx.fillStyle = '#f25565';
+          ctx.fill();
+          ctx.strokeStyle = hasShortBreakout ? '#f0b429' : '#0b0e13';
+          ctx.lineWidth = hasShortBreakout ? 1.3 : 1;
+          ctx.stroke();
+        }
+      });
+      ctx.restore();
+    }
+
     if (lastCandle) {
       const lastY = getY(lastCandle.close);
       const isBull = lastCandle.close >= lastCandle.open;
@@ -902,7 +1002,8 @@
     }
 
     const lastCandle = visibleCandles[visibleCandles.length - 1];
-    const nextBaseKey = `${modalCurrentSymbol}:${modalCurrentInterval}:${modalVisibleBars}:${visibleCandles.length}:${lastCandle ? lastCandle.time : 0}:${targetW}x${targetH}:${dpr}:${modalContextKey}`;
+    const sigKey = modalSignals.length > 0 ? `${modalSignals.length}:${modalSignals[modalSignals.length - 1].timestamp}` : '0';
+    const nextBaseKey = `${modalCurrentSymbol}:${modalCurrentInterval}:${modalVisibleBars}:${visibleCandles.length}:${lastCandle ? lastCandle.time : 0}:${targetW}x${targetH}:${dpr}:${modalContextKey}:${sigKey}`;
 
     if (typeof global.document !== 'undefined' && typeof global.document.createElement === 'function') {
       if (!baseChartCanvas) {
@@ -1001,6 +1102,24 @@
           ? modalCurrentSymbol.slice(0, -4)
           : '币';
         refs.volEl.textContent = volText === '--' ? '成交量 --' : `成交量 ${volText} ${volUnit}`;
+        if (refs.signalEl) {
+          const barSigs = modalSignalsByBar.get(modalHoverIndex);
+          if (barSigs && barSigs.length > 0) {
+            refs.signalEl.innerHTML = barSigs.slice(0, 3).map((sig) => {
+              const isLong = String(sig.direction || '').toUpperCase() === 'LONG';
+              const cls = isLong ? 'text-[#38d99f]' : 'text-[#f8717e]';
+              const arrow = isLong ? '▲ 做多' : '▼ 做空';
+              const kind = String(sig.signal_type || '').toUpperCase() === 'BREAKOUT_15M' ? '15m破位' : '五周期共振';
+              const pStr = isFiniteNum(sig.price) ? '$' + formatCryptoPrice(sig.price) : '--';
+              const tStr = sig.timestamp ? formatBeijingTime(Number(sig.timestamp) * 1000, { format: 'time' }).slice(0, 5) : '';
+              return `<div class="${cls} font-semibold">${arrow} · ${kind} ${escapeHtml(pStr)} ${escapeHtml(tStr)}</div>`;
+            }).join('');
+            refs.signalEl.classList.remove('hidden');
+          } else {
+            refs.signalEl.innerHTML = '';
+            refs.signalEl.classList.add('hidden');
+          }
+        }
       }
       modalTooltip.classList.remove('hidden');
     } else if (modalTooltip) {
@@ -1010,6 +1129,7 @@
 
   function clearModalChartDisplay() {
     modalCandles = [];
+    modalSignalsByBar = new Map();
     modalHoverIndex = -1;
     baseChartKey = '';
     modalChartMetrics = null;
@@ -1172,6 +1292,18 @@
       }
       updateCanvasAriaLabel(Math.min(modalVisibleBars, modalCandles.length));
       renderModalChart();
+
+      if (!Array.isArray(modalContext && modalContext.signals)) {
+        fetchJsonWithTimeout(`api/signals?symbol=${encodeURIComponent(sym)}&hours=168&limit=400`, { signal }, 8000)
+          .then(({ data: sigPayload }) => {
+            if (signal.aborted || modalCurrentSymbol !== sym || modalActiveEngine !== 'native') return;
+            const list = sigPayload && Array.isArray(sigPayload.signals) ? sigPayload.signals : [];
+            modalSignals = list;
+            baseChartKey = '';
+            renderModalChart();
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       if (err && err.name === 'AbortError') return;
       if (modalActiveEngine !== 'native') return;
@@ -1207,6 +1339,7 @@
     modalCurrentSymbol = sym;
     modalCurrentTvSymbol = tvSym;
     modalContext = context || null;
+    modalSignals = modalContext && Array.isArray(modalContext.signals) ? modalContext.signals : [];
     modalContextKey = buildContextKey(modalContext);
     renderModalContextHud();
     clearModalChartDisplay();
@@ -1642,6 +1775,7 @@
     setNavMeta,
     extractTrendlineOverlay: (ctxData, activeInterval) => extractTrendlineOverlays(ctxData, activeInterval)[0] || null,
     extractTrendlineOverlays,
+    mapSignalsToVisibleBars,
     computePositionActivationPrice,
     isOpen: () => Boolean(chartModal && chartModal.open),
     getVisibleBars: () => modalVisibleBars,

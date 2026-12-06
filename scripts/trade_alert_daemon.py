@@ -42,6 +42,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from alert_notifier import ServerChanNotifier, format_alert_price  # noqa: E402
 from alert_risk_checks import (  # noqa: E402
+    backfill_five_tf_resonance_signals,
     check_feature_1_resonance,
     check_feature_2_breakout,
     check_feature_3_stop_loss,
@@ -930,11 +931,24 @@ def main() -> None:
         parser.add_argument("--amount", type=float, default=0.0, help="持仓数量 (与 --add-pos 配合使用)")
         parser.add_argument("--list-pos", action="store_true", help="打印当前未平仓多空持仓清单与 ATR 保本状态")
         parser.add_argument("--close-pos", metavar="SYMBOL", help="平仓并归档指定持仓 (例如: --close-pos BTCUSDT --side SHORT)")
+        parser.add_argument("--backfill-signals", action="store_true", help="从币安历史 K 线回算五周期共振开单信号写入 signal_events")
+        parser.add_argument("--backfill-hours", type=int, default=48, help="回算历史小时数 (默认 48，配合 --backfill-signals)")
         parser.add_argument("--dry-run", action="store_true", help="强制以模拟/日志模式运行，不发送真实 Server酱 微信通知")
 
         args = parser.parse_args()
         cfg = load_config()
         db_path = Path(cfg["database_path"])
+
+        if args.backfill_signals:
+            res = backfill_five_tf_resonance_signals(
+                db_path,
+                watchlist=cfg.get("watchlist_symbols"),
+                hours=args.backfill_hours,
+            )
+            print("\n================== 五周期共振历史信号回算报告 ==================")
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            print("================================================================\n")
+            return
 
         if args.sync_binance:
             b_client = BinanceFuturesClient(

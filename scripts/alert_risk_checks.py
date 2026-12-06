@@ -412,13 +412,14 @@ def check_feature_1_resonance(
             logger.warning(f"Server酱发送失败，保留 {sym} 五周期共振 [{curr_state}] 待下轮重试。")
 
     if sent_items:
-        with state_store.transaction():
+        with state_store.transaction() as tx_conn:
             states_now: dict[str, str] = {
                 str(k): str(v).upper()
                 for k, v in (state_store.data.get("five_tf_resonance_state") or {}).items()
             }
             history_now = state_store.data.setdefault("history", {})
-            for sym, curr_state, triggered_at, tv_link, _event in sent_items:
+            signal_rows: list[dict[str, Any]] = []
+            for sym, curr_state, triggered_at, tv_link, event in sent_items:
                 states_now[sym] = curr_state
                 history_now[sym] = {
                     "symbol": sym,
@@ -427,13 +428,172 @@ def check_feature_1_resonance(
                     "last_notified_time": int(eval_ts),
                     "tv_link": tv_link,
                 }
+                signal_rows.append({
+                    "symbol": sym,
+                    "direction": curr_state,
+                    "signal_type": "FIVE_TF_RESONANCE",
+                    "price": event["price"],
+                    "timestamp": int(event["close_time"]),
+                    "triggered_at": triggered_at,
+                    "meta": {
+                        "prev_state": event["prev_state"],
+                        "spreads": {
+                            iv: event["timeframes"][iv]["spread_pct"]
+                            for iv in event["timeframes"]
+                        },
+                    },
+                })
             if not any_fetch_error:
                 state_store.data["five_tf_initialized"] = True
             state_store.data["active_resonance_symbols"] = sorted(normalized_watchlist)
             state_store.data["five_tf_resonance_state"] = states_now
             state_store.save()
+            db_store.record_signal_events(state_store.database, signal_rows, conn=tx_conn)
 
     return alerted_list
+
+
+def backfill_five_tf_resonance_signals(
+    database: Path,
+    *,
+    watchlist: Optional[Sequence[str]] = None,
+    hours: int = 48,
+    now_ts: Optional[float] = None,
+    candle_fetcher: Optional[
+        Callable[[str, str, int, int, int], Sequence[Mapping[str, Any]]]
+    ] = None,
+) -> dict[str, Any]:
+    """
+    基于币安历史已收盘 K 线零前视回算近 `hours` 小时的五周期 (4h/1h/15m/5m/1m) EMA(5/10) 共振开单信号，
+    幂等写入 SQLite `signal_events` 表（重复执行自动去重）。
+    """
+    if hours <= 0:
+        raise ValueError(f"hours must be positive, got {hours}")
+    raw_watchlist = watchlist if watchlist is not None else get_watchlist_symbols()
+    symbols: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_watchlist:
+        sym = normalize_futures_symbol(raw) if isinstance(raw, str) else ""
+        if sym and sym not in seen:
+            seen.add(sym)
+            symbols.append(sym)
+    if not symbols:
+        return {"hours": hours, "symbols": {}, "total_found": 0, "total_inserted": 0}
+
+    end_sec = int(now_ts if now_ts is not None else time.time())
+    window_start_sec = end_sec - int(hours) * 3600
+    fetch_range = (
+        candle_fetcher
+        if candle_fetcher is not None
+        else (
+            lambda s, iv, s_ms, e_ms, lim: get_closed_candles(
+                s,
+                interval=iv,
+                limit=lim,
+                start_time_ms=s_ms,
+                end_time_ms=e_ms,
+                allow_empty=True,
+            )
+        )
+    )
+
+    all_events: list[dict[str, Any]] = []
+    per_sym_counts: dict[str, dict[str, int]] = {}
+
+    for sym in symbols:
+        bars_by_tf: dict[str, list[dict[str, Any]]] = {}
+        series_by_tf: dict[str, list[tuple[str, Optional[float], Optional[float], Optional[float]]]] = {}
+        for iv, step_sec in _FIVE_TF_RESONANCE_SPECS:
+            start_ms = (window_start_sec - 60 * step_sec) * 1000
+            end_ms = end_sec * 1000
+            cursor_ms = start_ms
+            collected: dict[int, dict[str, Any]] = {}
+            while cursor_ms < end_ms:
+                batch = fetch_range(sym, iv, cursor_ms, end_ms, 1500)
+                if not batch:
+                    break
+                for b in batch:
+                    ot = int(b["open_time"])
+                    collected[ot] = dict(b)
+                last_ot_ms = int(batch[-1].get("open_time_ms") or (int(batch[-1]["open_time"]) * 1000))
+                next_ms = last_ot_ms + step_sec * 1000
+                if next_ms <= cursor_ms or len(batch) < 1500:
+                    break
+                cursor_ms = next_ms
+            ordered_bars = [collected[k] for k in sorted(collected.keys())]
+            bars_by_tf[iv] = ordered_bars
+            series_by_tf[iv] = scanner.evaluate_timeframe_trend_series(
+                ordered_bars, fast=5, slow=10, neutral_band_pct=0.03
+            )
+
+        bars_1m = bars_by_tf["1m"]
+        series_1m = series_by_tf["1m"]
+        higher_tfs = ("4h", "1h", "15m", "5m")
+        ptrs = {iv: -1 for iv in higher_tfs}
+        prev_state: Optional[str] = None
+        sym_long = 0
+        sym_short = 0
+
+        for idx, bar_1m in enumerate(bars_1m):
+            ct = int(bar_1m["close_time"])
+            for iv in higher_tfs:
+                h_bars = bars_by_tf[iv]
+                p = ptrs[iv]
+                while p + 1 < len(h_bars) and int(h_bars[p + 1]["close_time"]) <= ct:
+                    p += 1
+                ptrs[iv] = p
+
+            dir_1m, _f1, _s1, sp_1m = series_1m[idx]
+            dirs = {"1m": dir_1m}
+            spreads: dict[str, Optional[float]] = {"1m": sp_1m}
+            missing_tf = False
+            for iv in higher_tfs:
+                p = ptrs[iv]
+                if p < 0:
+                    missing_tf = True
+                    break
+                d_iv, _f, _s, sp_iv = series_by_tf[iv][p]
+                dirs[iv] = d_iv
+                spreads[iv] = sp_iv
+            if missing_tf:
+                continue
+
+            if all(v == "BULL" for v in dirs.values()):
+                curr_state = "LONG"
+            elif all(v == "BEAR" for v in dirs.values()):
+                curr_state = "SHORT"
+            else:
+                curr_state = "NONE"
+
+            if prev_state is None:
+                prev_state = curr_state
+                continue
+
+            if ct >= window_start_sec and curr_state in ("LONG", "SHORT") and curr_state != prev_state:
+                all_events.append({
+                    "symbol": sym,
+                    "direction": curr_state,
+                    "signal_type": "FIVE_TF_RESONANCE",
+                    "price": float(bar_1m["close"]),
+                    "timestamp": ct,
+                    "triggered_at": get_beijing_time_str(float(ct)),
+                    "meta": {"prev_state": prev_state, "spreads": spreads, "backfilled": True},
+                })
+                if curr_state == "LONG":
+                    sym_long += 1
+                else:
+                    sym_short += 1
+            prev_state = curr_state
+
+        per_sym_counts[sym] = {"long": sym_long, "short": sym_short, "total": sym_long + sym_short}
+
+    inserted = db_store.record_signal_events(Path(database), all_events)
+    return {
+        "hours": hours,
+        "symbols": per_sym_counts,
+        "total_found": len(all_events),
+        "total_inserted": inserted,
+    }
 
 
 def _send_breakout_notification(
@@ -829,7 +989,7 @@ def check_feature_2_breakout(
                 layout_id,
                 direction=cand["direction"],
             ):
-                with state_store.transaction():
+                with state_store.transaction() as tx_conn:
                     state_store.mark_breakout_notified(
                         trendline_key,
                         active_line_keys=active_line_keys,
@@ -837,6 +997,30 @@ def check_feature_2_breakout(
                     )
                     state_store.data.setdefault("pending_breakouts", {}).pop(trendline_key, None)
                     state_store.save()
+                    sig_ts = int(
+                        cand["res"].get("close_time")
+                        or cand["res"].get("open_time")
+                        or time.time()
+                    )
+                    db_store.record_signal_events(
+                        state_store.database,
+                        [
+                            {
+                                "symbol": sym,
+                                "direction": cand["direction"],
+                                "signal_type": "BREAKOUT_15M",
+                                "price": cand["close_price"],
+                                "timestamp": sig_ts,
+                                "triggered_at": get_beijing_time_str(float(sig_ts)),
+                                "meta": {
+                                    "trendline_id": cand["info"]["trendline_id"],
+                                    "res_price": cand["res_price"],
+                                    "pct": cand["pct"],
+                                },
+                            }
+                        ],
+                        conn=tx_conn,
+                    )
                 breakout_alerts.append(cand["info"])
             elif status is not None:
                 status["had_error"] = True

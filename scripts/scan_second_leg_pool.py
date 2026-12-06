@@ -220,6 +220,47 @@ def calc_wick_ratio(bars: Sequence[Mapping[str, Any]], lookback: int = 12) -> Op
     return round(sum(ratios) / len(ratios), 3)
 
 
+def evaluate_timeframe_trend_series(
+    bars: Sequence[Mapping[str, Any]],
+    *,
+    fast: int = 5,
+    slow: int = 10,
+    neutral_band_pct: float = 0.03,
+) -> list[tuple[str, Optional[float], Optional[float], Optional[float]]]:
+    """逐根计算已收盘 K 线序列的 EMA(fast/slow) 趋势方向 `(direction, ema_fast, ema_slow, spread_pct)`。"""
+    n = len(bars)
+    out: list[tuple[str, Optional[float], Optional[float], Optional[float]]] = [
+        ("NEUTRAL", None, None, None) for _ in range(n)
+    ]
+    if n < slow or fast <= 0 or slow <= 0:
+        return out
+    closes = [float(b["close"]) for b in bars]
+    alpha_f = 2.0 / (fast + 1.0)
+    alpha_s = 2.0 / (slow + 1.0)
+    ema_f = sum(closes[:fast]) / fast
+    ema_s = sum(closes[:slow]) / slow
+    for i in range(fast, slow):
+        ema_f = closes[i] * alpha_f + ema_f * (1.0 - alpha_f)
+
+    for i in range(slow - 1, n):
+        if i >= slow:
+            c = closes[i]
+            ema_f = c * alpha_f + ema_f * (1.0 - alpha_f)
+            ema_s = c * alpha_s + ema_s * (1.0 - alpha_s)
+        if ema_s <= 0:
+            continue
+        spread_pct = ((ema_f - ema_s) / ema_s) * 100.0
+        last_close = closes[i]
+        if ema_f > ema_s and last_close >= ema_s and spread_pct >= neutral_band_pct:
+            direction = "BULL"
+        elif ema_f < ema_s and last_close <= ema_s and spread_pct <= -neutral_band_pct:
+            direction = "BEAR"
+        else:
+            direction = "NEUTRAL"
+        out[i] = (direction, round(ema_f, 8), round(ema_s, 8), round(spread_pct, 3))
+    return out
+
+
 def evaluate_timeframe_trend(
     bars: Sequence[Mapping[str, Any]],
     *,
@@ -230,20 +271,9 @@ def evaluate_timeframe_trend(
     """根据 EMA(fast/slow)（默认 EMA5/EMA10）与最新收盘价判断单周期趋势方向 (BULL / BEAR / NEUTRAL)。"""
     if len(bars) < slow:
         return "NEUTRAL", None, None, None
-    closes = [float(b["close"]) for b in bars]
-    ema_fast = calc_ema(closes, fast)
-    ema_slow = calc_ema(closes, slow)
-    if ema_fast is None or ema_slow is None or ema_slow <= 0:
-        return "NEUTRAL", None, None, None
-    spread_pct = ((ema_fast - ema_slow) / ema_slow) * 100.0
-    last_close = closes[-1]
-    if ema_fast > ema_slow and last_close >= ema_slow and spread_pct >= neutral_band_pct:
-        direction = "BULL"
-    elif ema_fast < ema_slow and last_close <= ema_slow and spread_pct <= -neutral_band_pct:
-        direction = "BEAR"
-    else:
-        direction = "NEUTRAL"
-    return direction, round(ema_fast, 8), round(ema_slow, 8), round(spread_pct, 3)
+    return evaluate_timeframe_trend_series(
+        bars, fast=fast, slow=slow, neutral_band_pct=neutral_band_pct
+    )[-1]
 
 
 def classify_market_regime(

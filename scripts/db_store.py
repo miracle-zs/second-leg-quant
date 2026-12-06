@@ -116,6 +116,23 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         payload TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS signal_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        symbol TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        signal_type TEXT NOT NULL,
+        price REAL NOT NULL,
+        timestamp INTEGER NOT NULL,
+        triggered_at TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        UNIQUE(symbol, signal_type, direction, timestamp)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_signal_events_symbol_ts
+        ON signal_events (symbol, timestamp)
+    """,
 )
 
 
@@ -665,3 +682,110 @@ def save_resonance_state(
             (payload,),
         )
     return record
+
+
+# ------------------------------------------------------------------------------
+# d) Entry signal history (5-TF resonance & 15m trendline breakouts)
+# ------------------------------------------------------------------------------
+
+
+def record_signal_events(
+    database: Path,
+    events: Sequence[Mapping[str, object]],
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+) -> int:
+    """Append deduplicated LONG/SHORT entry signals to `signal_events` and return inserted count."""
+    if not events:
+        return 0
+    rows: list[tuple[str, str, str, float, int, str, str]] = []
+    for ev in events:
+        sym = clean_symbol(str(ev["symbol"]))
+        if not sym:
+            raise ValueError(f"Signal event missing valid symbol: {ev!r}")
+        direction = normalize_position_side(str(ev["direction"]))
+        sig_type = str(ev["signal_type"]).strip().upper()
+        if not sig_type:
+            raise ValueError(f"Signal event missing signal_type: {ev!r}")
+        price = float(ev["price"])
+        if not (price > 0) or price != price or price == float("inf"):
+            raise ValueError(f"Signal event invalid price: {ev!r}")
+        ts = int(ev["timestamp"])
+        if ts <= 0:
+            raise ValueError(f"Signal event invalid timestamp: {ev!r}")
+        raw_triggered = ev.get("triggered_at")
+        triggered_at = (
+            normalize_beijing_iso(str(raw_triggered))
+            if raw_triggered
+            else datetime.fromtimestamp(ts, tz=BEIJING_TZ).isoformat(timespec="seconds")
+        )
+        meta = ev.get("meta")
+        if meta is not None and not isinstance(meta, Mapping):
+            raise ValueError(f"Signal event meta must be mapping or None: {ev!r}")
+        payload = _dumps_json(dict(meta) if meta is not None else {})
+        rows.append((sym, direction, sig_type, price, ts, triggered_at, payload))
+
+    with _write_conn(database, conn) as w_conn:
+        before = w_conn.total_changes
+        w_conn.executemany(
+            """
+            INSERT OR IGNORE INTO signal_events
+                (symbol, direction, signal_type, price, timestamp, triggered_at, payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        return w_conn.total_changes - before
+
+
+def load_signal_events(
+    database: Path,
+    *,
+    symbol: Optional[str] = None,
+    since_ts: Optional[int] = None,
+    limit: Optional[int] = 500,
+    conn: Optional[sqlite3.Connection] = None,
+) -> list[dict[str, object]]:
+    """Load chronological entry signal events (oldest first; when limited, latest N)."""
+    if limit is not None and int(limit) <= 0:
+        return []
+    with _read_conn(database, conn) as r_conn:
+        if r_conn is None or not _table_exists(r_conn, "signal_events"):
+            return []
+        clauses: list[str] = []
+        params: list[object] = []
+        if symbol is not None:
+            clauses.append("symbol = ?")
+            params.append(clean_symbol(symbol))
+        if since_ts is not None:
+            clauses.append("timestamp >= ?")
+            params.append(int(since_ts))
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        if limit is not None:
+            query = (
+                "SELECT symbol, direction, signal_type, price, timestamp, triggered_at, payload FROM ("
+                f"SELECT id, symbol, direction, signal_type, price, timestamp, triggered_at, payload "
+                f"FROM signal_events{where_sql} ORDER BY timestamp DESC, id DESC LIMIT ?"
+                ") ORDER BY timestamp ASC, id ASC"
+            )
+            params.append(int(limit))
+        else:
+            query = (
+                "SELECT symbol, direction, signal_type, price, timestamp, triggered_at, payload "
+                f"FROM signal_events{where_sql} ORDER BY timestamp ASC, id ASC"
+            )
+        rows = r_conn.execute(query, params).fetchall()
+
+    results: list[dict[str, object]] = []
+    for sym, direction, sig_type, price, ts, triggered_at, payload_json in rows:
+        meta = _loads_dict(payload_json, context=f"signal_events[{sym}@{ts}]")
+        results.append({
+            "symbol": str(sym),
+            "direction": str(direction),
+            "signal_type": str(sig_type),
+            "price": float(price),
+            "timestamp": int(ts),
+            "triggered_at": str(triggered_at),
+            "meta": meta,
+        })
+    return results
