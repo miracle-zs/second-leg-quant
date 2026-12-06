@@ -62,9 +62,9 @@
         </div>
 
         <div class="bg-[#151c27] p-4 space-y-1.5">
-          <h2 class="text-sm font-bold text-[#38d99f]">两套风控自动兜底</h2>
+          <h2 class="text-sm font-bold text-[#38d99f]">对称风控 + ATR 保本</h2>
           <p class="text-xs leading-relaxed text-[#f1f5f9] max-w-[60ch]">
-            1h 收盘破防守线无条件止损（未补画前用 15m 线兜底）；每 10s 按建仓 1h ATR(14)% 自动巡检移动保本。
+            15m 非同向或收回线内发黄色警戒；1h 非同向或破防守线发红色强离场；每 10s 按建仓 1h ATR(14)% 自动巡检移动保本。
           </p>
         </div>
       </section>
@@ -112,10 +112,10 @@
         <div class="ledger-frame overflow-hidden flex flex-col">
           <div class="flex items-center justify-between gap-2 px-4 py-2.5 bg-[#121822] border-b border-[#222b38]">
             <h2 class="text-xs font-semibold text-[#f1f5f9]">② 怎么风控（以开仓价为基准）</h2>
-            <span class="text-[11px] font-mono text-[#8ab8ff]">1h 止损 + 10s ATR 保本</span>
+            <span class="text-[11px] font-mono text-[#8ab8ff]">15m 警戒 · 1h 强离场 · 10s 保本</span>
           </div>
           <div class="bg-[#0b0e13] px-3 py-2">
-            <svg viewBox="0 0 460 190" class="w-full h-auto block font-sans" role="img" aria-label="以开仓价为基准的1h防守止损线与3.0倍ATR激活、0.6倍ATR保本安全线示意图">
+            <svg viewBox="0 0 460 190" class="w-full h-auto block font-sans" role="img" aria-label="以开仓价为基准的15m警戒、1h防守强离场与3.0倍ATR激活、0.6倍ATR保本安全线示意图">
               <!-- Entry baseline -->
               <line x1="16" y1="130" x2="444" y2="130" stroke="#4b5c75" stroke-width="1" stroke-dasharray="3 3"/>
               <text x="442" y="124" text-anchor="end" fill="#9fb0c5" font-size="10.5">开仓价基准</text>
@@ -131,9 +131,11 @@
               <!-- Vertical connector showing activation enables lock line -->
               <line x1="214" y1="48" x2="214" y2="96" stroke="#3b82f6" stroke-width="1" stroke-dasharray="2 2"/>
 
-              <!-- 1h defense stop-loss line (BELOW entry) -->
-              <line x1="24" y1="172" x2="236" y2="138" stroke="#f25565" stroke-width="1.8"/>
-              <text x="24" y="185" fill="#f8717e" font-size="10.5" font-weight="600"><tspan class="font-mono">1h</tspan> 防守线（1h 收盘跌破无条件止损）</text>
+              <!-- 15m warning band (amber dashed) & 1h defense stop-loss line (red solid) -->
+              <line x1="24" y1="154" x2="180" y2="136" stroke="#f0b429" stroke-width="1.4" stroke-dasharray="4 3"/>
+              <text x="24" y="148" fill="#f5c451" font-size="10" font-weight="600"><tspan class="font-mono">15m</tspan> 非同向 / 回线警戒</text>
+              <line x1="24" y1="172" x2="236" y2="146" stroke="#f25565" stroke-width="1.8"/>
+              <text x="24" y="185" fill="#f8717e" font-size="10.5" font-weight="600"><tspan class="font-mono">1h</tspan> 非同向 / 破防守线强离场</text>
 
               <!-- Price trajectory from entry through activation -->
               <polyline points="36,130 92,118 144,124 214,42 292,26 352,66 426,34" fill="none" stroke="#22c58b" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
@@ -146,8 +148,9 @@
             </svg>
           </div>
           <div class="px-4 py-2.5 bg-[#0e131b] border-t border-[#1c2532] flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#9fb0c5]">
-            <span><span class="font-mono text-[#f8717e] font-semibold">向下止损</span> 破 <span class="font-mono text-[#f1f5f9]">1h</span> 防守线离场</span>
-            <span><span class="font-mono text-[#38d99f] font-semibold">向上保本</span> 涨破 <span class="font-mono text-[#f1f5f9]">+3.0×ATR</span> 后回踩 <span class="font-mono text-[#f1f5f9]">+0.6×ATR</span> 锁利</span>
+            <span><span class="font-mono text-[#f5c451] font-semibold">15m 警戒</span> 非同向 / 收回线内</span>
+            <span><span class="font-mono text-[#f8717e] font-semibold">1h 离场</span> 非同向 / 破防守线</span>
+            <span><span class="font-mono text-[#38d99f] font-semibold">ATR 保本</span> <span class="font-mono text-[#f1f5f9]">+3.0× → +0.6×</span></span>
           </div>
         </div>
       </section>
@@ -272,8 +275,8 @@
                   <dd class="text-[#38d99f] mt-0.5 font-semibold font-mono">4h·1h·15m·5m·1m</dd>
                 </div>
                 <div class="bg-[#0e131b] px-4 py-2.5">
-                  <dt class="text-[#7f91a8]">画线入场 / 止损</dt>
-                  <dd class="text-[#f8717e] mt-0.5 font-semibold font-mono">15m 破位 · 1h 止损</dd>
+                  <dt class="text-[#7f91a8]">对称风控分层</dt>
+                  <dd class="text-[#f8717e] mt-0.5 font-semibold font-mono">15m 警戒 · 1h 强离场</dd>
                 </div>
                 <div class="bg-[#0e131b] px-4 py-2.5">
                   <dt class="text-[#7f91a8]">ATR 激活门槛</dt>
