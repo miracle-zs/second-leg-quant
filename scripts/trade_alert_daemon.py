@@ -498,6 +498,7 @@ def run_evaluation_cycle(
         now_ts=now_ts,
         tf_trend_cache=tf_trend_cache,
         status=f1_status,
+        open_positions=pos_store.get_open_positions(),
     )
     bo_alerts = check_feature_2_breakout(
         notifier,
@@ -721,7 +722,7 @@ class TradeAlertDaemon:
             f1_checked_in_iteration = False
             f1_had_error = False
 
-            # --- 1m 收盘窗口：Feature 1 五周期趋势共振开单信号 (4h/1h/15m/5m/1m, 不含 1d) ---
+            # --- 1m 收盘窗口：Feature 1 五周期趋势共振 (4h/1h/15m/5m/1m, 不含 1d；全量落库，仅同向持仓推告警) ---
             if seconds_into_1m >= 6 and self.last_evaluated_1m_bucket != bucket_1m:
                 f1_status: dict[str, Any] = {}
                 check_feature_1_resonance(
@@ -733,6 +734,7 @@ class TradeAlertDaemon:
                     now_ts=now_ts,
                     tf_trend_cache=self._tf_trend_cache,
                     status=f1_status,
+                    open_positions=open_positions,
                 )
                 f1_had_error = bool(f1_status.get("had_error"))
                 if not f1_had_error:
@@ -902,7 +904,7 @@ class TradeAlertDaemon:
             f"[{atr_cfg['atr_activation_min_pct']}%~{atr_cfg['atr_activation_max_pct']}%], "
             f"× {atr_cfg['atr_lock_mult']} 锁利 [{atr_cfg['atr_lock_min_pct']}%~{atr_cfg['atr_lock_max_pct']}%]"
         )
-        logger.info("   • 五周期共振开单信号 (4h/1h/15m/5m/1m, 不含 1d): 每 1m 收盘+6s (边缘触发, 无冷却)")
+        logger.info("   • 五周期共振信号 (4h/1h/15m/5m/1m, 不含 1d): 每 1m 收盘+6s 落库 (仅同标的同方向持仓推告警)")
         logger.info("   • 15m 突破入场 + 持仓 15m 警戒 (非同向/假破位回线): mm:00/15/30/45+10s")
         logger.info("   • 1h 强离场风控 (1h 破线硬止损 + 1h 非同向离场): 每小时整点 HH:00+10s")
         logger.info("   • ATR 移动保本刷新周期: 每 10 秒")

@@ -528,7 +528,7 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertTrue(state_store.data["five_tf_initialized"])
         self.assertEqual(state_store.data["five_tf_resonance_state"], {"BTCUSDT": "LONG", "ETHUSDT": "NONE"})
 
-        # 2. Next minute: BTCUSDT stays LONG (no re-alert); ETHUSDT 1m turns BEAR -> fires SHORT entry alert!
+        # 2. Minute 2 (+70s, no open positions yet): ETHUSDT 1m turns BEAR -> silent DB record, NO ServerChan push!
         current_dirs["ETHUSDT"]["1m"] = "BEAR"
         with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
             alerts_m2 = arc.check_feature_1_resonance(
@@ -537,28 +537,80 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
                 watchlist=["BTCUSDT", "ETHUSDT"],
                 now_ts=base_ts + 70,
                 candle_fetcher=make_fetcher(base_ts + 70),
+                open_positions=[],
             )
-        self.assertEqual(len(alerts_m2), 1)
-        self.assertEqual(alerts_m2[0]["symbol"], "ETHUSDT")
-        self.assertEqual(alerts_m2[0]["direction"], "SHORT")
+        self.assertEqual(alerts_m2, [])
+        mock_send.assert_not_called()
+        self.assertEqual(state_store.data["five_tf_resonance_state"]["ETHUSDT"], "SHORT")
+
+        # 2b. Opposite-side (ETHUSDT LONG) & different-symbol (ZECUSDT SHORT) open position -> still silent!
+        current_dirs["ETHUSDT"]["1m"] = "NEUTRAL"
+        arc.check_feature_1_resonance(
+            self.notifier,
+            state_store,
+            watchlist=["BTCUSDT", "ETHUSDT"],
+            now_ts=base_ts + 130,
+            candle_fetcher=make_fetcher(base_ts + 130),
+            open_positions=[{"symbol": "ETHUSDT", "side": "LONG"}],
+        )
+        current_dirs["ETHUSDT"]["1m"] = "BEAR"
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            alerts_m2b = arc.check_feature_1_resonance(
+                self.notifier,
+                state_store,
+                watchlist=["BTCUSDT", "ETHUSDT"],
+                now_ts=base_ts + 190,
+                candle_fetcher=make_fetcher(base_ts + 190),
+                open_positions=[
+                    {"symbol": "ETHUSDT", "side": "LONG"},
+                    {"symbol": "ZECUSDT", "side": "SHORT"},
+                ],
+            )
+        self.assertEqual(alerts_m2b, [])
+        mock_send.assert_not_called()
+
+        # 2c. Matching same-symbol & same-side open position (ETHUSDT SHORT in PositionStore DB): pushes & records!
+        pos_store = tad.PositionStore(self.db_path)
+        pos_store.add_position("ETHUSDT", 1900.0, amount=1.0, side="SHORT")
+        current_dirs["ETHUSDT"]["1m"] = "NEUTRAL"
+        arc.check_feature_1_resonance(
+            self.notifier,
+            state_store,
+            watchlist=["BTCUSDT", "ETHUSDT"],
+            now_ts=base_ts + 250,
+            candle_fetcher=make_fetcher(base_ts + 250),
+        )
+        current_dirs["ETHUSDT"]["1m"] = "BEAR"
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            alerts_m2c = arc.check_feature_1_resonance(
+                self.notifier,
+                state_store,
+                watchlist=["BTCUSDT", "ETHUSDT"],
+                now_ts=base_ts + 310,
+                candle_fetcher=make_fetcher(base_ts + 310),
+            )
+        self.assertEqual(len(alerts_m2c), 1)
+        self.assertEqual(alerts_m2c[0]["symbol"], "ETHUSDT")
+        self.assertEqual(alerts_m2c[0]["direction"], "SHORT")
         self.assertIn("五周期空头共振", mock_send.call_args[0][0])
 
-        # 3. Minute 3: BTCUSDT 1m breaks to NEUTRAL -> state becomes NONE (no alert)
+        # 3. Minute 7 (+370s): BTCUSDT 1m breaks to NEUTRAL -> state becomes NONE (no alert)
         current_dirs["BTCUSDT"]["1m"] = "NEUTRAL"
         with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
             alerts_m3 = arc.check_feature_1_resonance(
                 self.notifier,
                 state_store,
                 watchlist=["BTCUSDT", "ETHUSDT"],
-                now_ts=base_ts + 130,
-                candle_fetcher=make_fetcher(base_ts + 130),
+                now_ts=base_ts + 370,
+                candle_fetcher=make_fetcher(base_ts + 370),
             )
         self.assertEqual(alerts_m3, [])
         mock_send.assert_not_called()
         self.assertEqual(state_store.data["five_tf_resonance_state"]["BTCUSDT"], "NONE")
 
-        # 4. Minute 4: BTCUSDT 1m flips back to BULL -> zero cooldown, alerts LONG immediately!
+        # 4. Minute 8 (+430s): BTCUSDT 1m flips back to BULL with matching BTCUSDT LONG open position -> zero cooldown!
         #    First simulate send_alert failure (must NOT advance state), then succeed on retry.
+        pos_store.add_position("BTCUSDT", 95000.0, amount=0.05, side="LONG")
         current_dirs["BTCUSDT"]["1m"] = "BULL"
         f1_status: dict[str, object] = {}
         with patch.object(self.notifier, "send_alert", return_value=False):
@@ -566,8 +618,8 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
                 self.notifier,
                 state_store,
                 watchlist=["BTCUSDT", "ETHUSDT"],
-                now_ts=base_ts + 190,
-                candle_fetcher=make_fetcher(base_ts + 190),
+                now_ts=base_ts + 430,
+                candle_fetcher=make_fetcher(base_ts + 430),
                 status=f1_status,
             )
         self.assertEqual(alerts_fail, [])
@@ -579,19 +631,24 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
                 self.notifier,
                 state_store,
                 watchlist=["BTCUSDT", "ETHUSDT"],
-                now_ts=base_ts + 200,
-                candle_fetcher=make_fetcher(base_ts + 200),
+                now_ts=base_ts + 490,
+                candle_fetcher=make_fetcher(base_ts + 490),
             )
         self.assertEqual(len(alerts_m4), 1)
         self.assertEqual(alerts_m4[0]["symbol"], "BTCUSDT")
         self.assertEqual(alerts_m4[0]["direction"], "LONG")
         self.assertIn("五周期多头共振", mock_send.call_args[0][0])
 
-        # Verify live 5-TF resonance alerts were also recorded to SQLite signal_events
+        # Verify ALL 4 edge-triggered 5-TF resonance events (both silent & pushed) were recorded to SQLite signal_events
         saved_sigs = db_store.load_signal_events(self.db_path)
         self.assertEqual(
             [(s["symbol"], s["direction"], s["signal_type"]) for s in saved_sigs],
-            [("ETHUSDT", "SHORT", "FIVE_TF_RESONANCE"), ("BTCUSDT", "LONG", "FIVE_TF_RESONANCE")],
+            [
+                ("ETHUSDT", "SHORT", "FIVE_TF_RESONANCE"),
+                ("ETHUSDT", "SHORT", "FIVE_TF_RESONANCE"),
+                ("ETHUSDT", "SHORT", "FIVE_TF_RESONANCE"),
+                ("BTCUSDT", "LONG", "FIVE_TF_RESONANCE"),
+            ],
         )
 
     def test_backfill_five_tf_resonance_signals_replay_and_idempotency(self) -> None:
@@ -684,6 +741,7 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
                 tf_trend_cache=tf_cache,
                 candle_fetcher=make_fetcher(base_ts + 10),
                 cold_start=False,
+                open_positions=[{"symbol": "ZECUSDT", "side": "LONG"}],
             )
         self.assertEqual([a["symbol"] for a in alerts1], ["ZECUSDT"])
         snaps = state_store.data["five_tf_snapshots"]

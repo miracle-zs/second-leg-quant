@@ -126,16 +126,18 @@ def check_feature_1_resonance(
     tf_trend_cache: Optional[dict[tuple[str, str], dict[str, Any]]] = None,
     candle_fetcher: Optional[Callable[[str, str, int], Sequence[Mapping[str, Any]]]] = None,
     status: Optional[Dict[str, Any]] = None,
+    open_positions: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> List[dict]:
     """
-    Feature 1 (五周期趋势共振开单信号 · 4h / 1h / 15m / 5m / 1m · 不含 1d):
+    Feature 1 (五周期趋势共振信号 · 4h / 1h / 15m / 5m / 1m · 不含 1d):
     基于已收盘 K 线的纯 EMA(5/10) 趋势方向（复用 `scanner.evaluate_timeframe_trend`），
     不对 ADX/ER 流畅度设门槛，不设时间冷却：
-    - 全部 5 周期均为 BULL → 触发五周期多头共振开多信号 (LONG)
-    - 全部 5 周期均为 BEAR → 触发五周期空头共振开空信号 (SHORT)
-    - 仅在边缘切换 (`NONE/反向 -> LONG/SHORT`) 时推送，持续共振不重复打扰；
-      任一周期破坏共振后再次集齐 5 周期共振时立即重新推送。
-    - 4h / 1h / 15m / 5m / 1m 均按各自 K 线桶缓存（仅在对应周期收盘翻桶时拉取），并将实时五周期方向快照持久化供前端展示。
+    - 全部 5 周期均为 BULL → 触发五周期多头共振 (LONG)
+    - 全部 5 周期均为 BEAR → 触发五周期空头共振 (SHORT)
+    - 仅在边缘切换 (`NONE/反向 -> LONG/SHORT`) 时记录事件到 `signal_events` 与状态快照；
+      任一周期破坏共振后再次集齐 5 周期共振时重新触发。
+    - 告警降噪约束：仅当当前存在**同标的且同方向**的活跃持仓 (`(sym, curr_state)`) 时发送 Server酱通知；
+      空仓、不同标的或反方向持仓时照常落库与更新前端展示数据，但静默不推送通知。
     - 冷启动首次初始化仅记录当前共振基线，不发送历史打扰通知。
     """
     raw_watchlist = watchlist if watchlist is not None else get_watchlist_symbols()
@@ -315,6 +317,17 @@ def check_feature_1_resonance(
         return []
 
     db_target = Path(database_path) if database_path is not None else state_store.database
+    resolved_positions = (
+        list(open_positions)
+        if open_positions is not None
+        else (db_store.load_open_positions(db_target) if db_target.exists() else [])
+    )
+    active_position_keys: set[tuple[str, str]] = set()
+    for pos in resolved_positions:
+        pos_sym = normalize_futures_symbol(str(pos.get("symbol") or ""))
+        if pos_sym:
+            active_position_keys.add((pos_sym, normalize_position_side(pos.get("side"))))
+
     snapshot_by_sym: dict[str, dict[str, Any]] = {}
     if db_target.exists():
         candidates = _load_candidate_pool(db_target)
@@ -325,7 +338,7 @@ def check_feature_1_resonance(
                     if s_norm:
                         snapshot_by_sym[s_norm] = c
 
-    sent_items: list[tuple[str, str, str, str, dict[str, Any]]] = []
+    recorded_items: list[tuple[str, str, str, str, dict[str, Any]]] = []
     alerted_list: list[dict[str, Any]] = []
 
     for sym, curr_state, prev_state, tf_results in pending_alerts:
@@ -335,6 +348,30 @@ def check_feature_1_resonance(
         bar_1m = tf_results["1m"]
         price_str = f"${format_alert_price(bar_1m['close'])}"
         close_1m_time = get_beijing_time_str(float(bar_1m["close_time"]))
+
+        event = {
+            "symbol": sym,
+            "direction": curr_state,
+            "prev_state": prev_state,
+            "price": bar_1m["close"],
+            "close_time": bar_1m["close_time"],
+            "timeframes": {
+                iv: {
+                    "direction": tf_results[iv]["direction"],
+                    "ema5": tf_results[iv]["ema5"],
+                    "ema10": tf_results[iv]["ema10"],
+                    "spread_pct": tf_results[iv]["spread_pct"],
+                }
+                for iv, _ in _FIVE_TF_RESONANCE_SPECS
+            },
+            "triggered_at": now_str,
+            "tv_link": tv_15m_link,
+        }
+
+        if (sym, curr_state) not in active_position_keys:
+            recorded_items.append((sym, curr_state, now_str, tv_15m_link, event))
+            logger.info(f"📊 五周期共振已记录 (无同向持仓，静音不推告警): {sym} [{curr_state}] @ {price_str}")
+            continue
 
         tf_lines = []
         for iv, _step in _FIVE_TF_RESONANCE_SPECS:
@@ -359,14 +396,14 @@ def check_feature_1_resonance(
 
         if is_long:
             title = f"🔥 五周期多头共振开多信号: {sym} (4h/1h/15m/5m/1m 全多)"
-            heading = "🔥 【五周期多头共振确认】做多开单信号！"
+            heading = "🔥 【五周期多头共振确认】同向持仓顺势信号！"
             side_desc = "LONG (做多)"
-            guidance = "4h / 1h / 15m / 5m / 1m 五周期 EMA(5/10) 全部收盘多头共振！可按风控仓位顺势开多，入场后在 1h 图绘制上升防守线并由系统自动接管 1h 止损与 ATR 保本。"
+            guidance = "4h / 1h / 15m / 5m / 1m 五周期 EMA(5/10) 全部收盘多头共振！当前持有同向多单，可结合 1h 上升防守线与 ATR 动态保本继续持有或顺势加仓。"
         else:
             title = f"🔥 五周期空头共振开空信号: {sym} (4h/1h/15m/5m/1m 全空)"
-            heading = "🔥 【五周期空头共振确认】做空开单信号！"
+            heading = "🔥 【五周期空头共振确认】同向持仓顺势信号！"
             side_desc = "SHORT (做空)"
-            guidance = "4h / 1h / 15m / 5m / 1m 五周期 EMA(5/10) 全部收盘空头共振！可按风控仓位顺势开空，入场后在 1h 图绘制下降防守线并由系统自动接管 1h 止损与 ATR 保本。"
+            guidance = "4h / 1h / 15m / 5m / 1m 五周期 EMA(5/10) 全部收盘空头共振！当前持有同向空单，可结合 1h 下降防守线与 ATR 动态保本继续持有或顺势加仓。"
 
         desp = f"""### {heading}
 
@@ -384,34 +421,16 @@ def check_feature_1_resonance(
 
 👉 **[打开 TradingView 15m 图表]({tv_15m_link})** | **[打开 1h 防守线图表]({tv_1h_link})**
 """
-        event = {
-            "symbol": sym,
-            "direction": curr_state,
-            "prev_state": prev_state,
-            "price": bar_1m["close"],
-            "close_time": bar_1m["close_time"],
-            "timeframes": {
-                iv: {
-                    "direction": tf_results[iv]["direction"],
-                    "ema5": tf_results[iv]["ema5"],
-                    "ema10": tf_results[iv]["ema10"],
-                    "spread_pct": tf_results[iv]["spread_pct"],
-                }
-                for iv, _ in _FIVE_TF_RESONANCE_SPECS
-            },
-            "triggered_at": now_str,
-            "tv_link": tv_15m_link,
-        }
         if notifier.send_alert(title, desp):
-            sent_items.append((sym, curr_state, now_str, tv_15m_link, event))
+            recorded_items.append((sym, curr_state, now_str, tv_15m_link, event))
             alerted_list.append(event)
-            logger.info(f"🔥 五周期共振开单信号已推送: {sym} [{curr_state}] @ {price_str}")
+            logger.info(f"🔥 五周期共振同向持仓信号已推送: {sym} [{curr_state}] @ {price_str}")
         else:
             if status is not None:
                 status["had_error"] = True
             logger.warning(f"Server酱发送失败，保留 {sym} 五周期共振 [{curr_state}] 待下轮重试。")
 
-    if sent_items:
+    if recorded_items:
         with state_store.transaction() as tx_conn:
             states_now: dict[str, str] = {
                 str(k): str(v).upper()
@@ -419,7 +438,7 @@ def check_feature_1_resonance(
             }
             history_now = state_store.data.setdefault("history", {})
             signal_rows: list[dict[str, Any]] = []
-            for sym, curr_state, triggered_at, tv_link, event in sent_items:
+            for sym, curr_state, triggered_at, tv_link, event in recorded_items:
                 states_now[sym] = curr_state
                 history_now[sym] = {
                     "symbol": sym,
