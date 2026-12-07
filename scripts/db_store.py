@@ -133,6 +133,15 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     CREATE INDEX IF NOT EXISTS idx_signal_events_symbol_ts
         ON signal_events (symbol, timestamp)
     """,
+    """
+    CREATE TABLE IF NOT EXISTS daily_reviews (
+        review_date TEXT PRIMARY KEY,
+        total_score INTEGER NOT NULL,
+        grade TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+    )
+    """,
 )
 
 
@@ -187,7 +196,7 @@ def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
     return row is not None
 
 
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
@@ -789,3 +798,217 @@ def load_signal_events(
             "meta": meta,
         })
     return results
+
+
+REVIEW_SCORE_LIMITS: dict[str, int] = {
+    "entry_signal": 30,
+    "risk_discipline": 30,
+    "atr_management": 20,
+    "position_sizing": 20,
+}
+
+
+def compute_review_grade(total_score: int) -> str:
+    """Map 0-100 review score to S/A/B/C/D letter grade."""
+    if total_score >= 90:
+        return "S"
+    if total_score >= 80:
+        return "A"
+    if total_score >= 70:
+        return "B"
+    if total_score >= 60:
+        return "C"
+    return "D"
+
+
+def _normalize_review_date(raw_date: object) -> str:
+    if not isinstance(raw_date, str):
+        raise ValueError(f"review_date must be YYYY-MM-DD string, got {type(raw_date).__name__}")
+    text = raw_date.strip()
+    if len(text) != 10:
+        raise ValueError(f"review_date must be YYYY-MM-DD, got {raw_date!r}")
+    datetime.strptime(text, "%Y-%m-%d")
+    return text
+
+
+def _normalize_review_payload(review: Mapping[str, object], *, existing_created_at: Optional[str] = None) -> dict[str, object]:
+    review_date = _normalize_review_date(review["review_date"])
+    raw_scores = review["scores"]
+    if not isinstance(raw_scores, Mapping):
+        raise ValueError("review.scores must be a mapping")
+
+    normalized_scores: dict[str, dict[str, object]] = {}
+    total_score = 0
+    for dim, max_score in REVIEW_SCORE_LIMITS.items():
+        dim_entry = raw_scores[dim]
+        if not isinstance(dim_entry, Mapping):
+            raise ValueError(f"review.scores[{dim}] must be a mapping")
+        raw_val = dim_entry["score"]
+        if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)):
+            raise ValueError(f"review.scores[{dim}].score must be numeric, got {raw_val!r}")
+        score_int = int(round(float(raw_val)))
+        if score_int < 0 or score_int > max_score:
+            raise ValueError(f"review.scores[{dim}].score={score_int} out of [0, {max_score}]")
+        note = str(dim_entry.get("note") or "").strip()
+        label = str(dim_entry.get("label") or "").strip()
+        normalized_scores[dim] = {
+            "label": label or dim,
+            "score": score_int,
+            "max": max_score,
+            "note": note,
+        }
+        total_score += score_int
+
+    summary = str(review["summary"]).strip()
+    if not summary:
+        raise ValueError("review.summary cannot be empty")
+
+    highlights = [str(item).strip() for item in (review.get("highlights") or []) if str(item).strip()]
+    mistakes = [str(item).strip() for item in (review.get("mistakes") or []) if str(item).strip()]
+    action_items = [str(item).strip() for item in (review.get("action_items") or []) if str(item).strip()]
+
+    raw_trade_notes = review.get("trade_notes") or []
+    if not isinstance(raw_trade_notes, list):
+        raise ValueError("review.trade_notes must be a list")
+    trade_notes: list[dict[str, object]] = []
+    for item in raw_trade_notes:
+        if not isinstance(item, Mapping):
+            raise ValueError("Each trade_note must be a mapping")
+        sym = clean_symbol(str(item["symbol"]))
+        side = normalize_position_side(str(item["side"]))
+        net_pnl_raw = item.get("net_pnl")
+        net_pnl = float(net_pnl_raw) if net_pnl_raw is not None else None
+        pnl_pct_raw = item.get("pnl_pct")
+        pnl_pct = float(pnl_pct_raw) if pnl_pct_raw is not None else None
+        verdict = str(item.get("verdict") or "NEUTRAL").strip().upper()
+        if verdict not in ("GOOD", "WARN", "BAD", "NEUTRAL"):
+            raise ValueError(f"Invalid trade_note verdict: {verdict!r}")
+        trade_notes.append({
+            "order_no": str(item.get("order_no") or "").strip(),
+            "symbol": sym,
+            "side": side,
+            "entry_time": str(item.get("entry_time") or "").strip(),
+            "closed_at": str(item.get("closed_at") or "").strip(),
+            "entry_price": float(item["entry_price"]) if item.get("entry_price") is not None else None,
+            "exit_price": float(item["exit_price"]) if item.get("exit_price") is not None else None,
+            "net_pnl": net_pnl,
+            "pnl_pct": pnl_pct,
+            "tag": str(item.get("tag") or "").strip(),
+            "verdict": verdict,
+            "comment": str(item["comment"]).strip(),
+        })
+
+    raw_metrics = review.get("metrics") or {}
+    if not isinstance(raw_metrics, Mapping):
+        raise ValueError("review.metrics must be a mapping")
+
+    updated_at = normalize_beijing_iso(str(review["updated_at"])) if review.get("updated_at") else now_beijing_iso()
+    created_at = (
+        normalize_beijing_iso(str(review["created_at"]))
+        if review.get("created_at")
+        else (existing_created_at or updated_at)
+    )
+    grade = compute_review_grade(total_score)
+
+    return {
+        "review_date": review_date,
+        "total_score": total_score,
+        "grade": grade,
+        "scores": normalized_scores,
+        "metrics": dict(raw_metrics),
+        "summary": summary,
+        "highlights": highlights,
+        "mistakes": mistakes,
+        "trade_notes": trade_notes,
+        "action_items": action_items,
+        "created_at": created_at,
+        "updated_at": updated_at,
+    }
+
+
+def upsert_daily_review(
+    database: Path,
+    review: Mapping[str, object],
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+) -> dict[str, object]:
+    """Validate and upsert a daily trading review record into `daily_reviews`."""
+    review_date = _normalize_review_date(review["review_date"])
+    with _write_conn(database, conn) as w_conn:
+        existing_created: Optional[str] = None
+        if _table_exists(w_conn, "daily_reviews"):
+            existing_row = w_conn.execute(
+                "SELECT payload FROM daily_reviews WHERE review_date = ?",
+                (review_date,),
+            ).fetchone()
+            if existing_row is not None:
+                prev_payload = _loads_dict(existing_row[0], context=f"daily_reviews[{review_date}]")
+                raw_created = prev_payload.get("created_at")
+                if isinstance(raw_created, str) and raw_created.strip():
+                    existing_created = raw_created.strip()
+
+        normalized = _normalize_review_payload(review, existing_created_at=existing_created)
+        payload_json = _dumps_json(normalized)
+        w_conn.execute(
+            """
+            INSERT INTO daily_reviews (review_date, total_score, grade, updated_at, payload)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(review_date) DO UPDATE SET
+                total_score = excluded.total_score,
+                grade = excluded.grade,
+                updated_at = excluded.updated_at,
+                payload = excluded.payload
+            """,
+            (
+                normalized["review_date"],
+                int(normalized["total_score"]),
+                str(normalized["grade"]),
+                str(normalized["updated_at"]),
+                payload_json,
+            ),
+        )
+    return normalized
+
+
+def load_daily_reviews(
+    database: Path,
+    *,
+    limit: Optional[int] = 60,
+    conn: Optional[sqlite3.Connection] = None,
+) -> list[dict[str, object]]:
+    """Load stored daily trading reviews ordered newest-first."""
+    if limit is not None and int(limit) <= 0:
+        return []
+    with _read_conn(database, conn) as r_conn:
+        if r_conn is None or not _table_exists(r_conn, "daily_reviews"):
+            return []
+        if limit is not None:
+            rows = r_conn.execute(
+                "SELECT review_date, payload FROM daily_reviews ORDER BY review_date DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        else:
+            rows = r_conn.execute(
+                "SELECT review_date, payload FROM daily_reviews ORDER BY review_date DESC"
+            ).fetchall()
+    return [_loads_dict(payload_json, context=f"daily_reviews[{r_date}]") for r_date, payload_json in rows]
+
+
+def load_daily_review(
+    database: Path,
+    review_date: str,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Optional[dict[str, object]]:
+    """Load a single daily trading review by YYYY-MM-DD date, or None if missing."""
+    norm_date = _normalize_review_date(review_date)
+    with _read_conn(database, conn) as r_conn:
+        if r_conn is None or not _table_exists(r_conn, "daily_reviews"):
+            return None
+        row = r_conn.execute(
+            "SELECT payload FROM daily_reviews WHERE review_date = ?",
+            (norm_date,),
+        ).fetchone()
+    if row is None:
+        return None
+    return _loads_dict(row[0], context=f"daily_reviews[{norm_date}]")

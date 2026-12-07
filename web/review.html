@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>主流趋势双向风控系统 — 每日交易复盘</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Crect width='16' height='16' rx='3' fill='%230b0e13'/%3E%3Cpath d='M1.5 3.5L14.5 11.5' stroke='%23f0b429' stroke-width='1.4' stroke-dasharray='2 2'/%3E%3Cpath d='M2 12.5L6 8.5L9.2 10.2L14 3.5' stroke='%23f1f5f9' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='10.8' cy='8' r='2' fill='%23f0b429'/%3E%3C/svg%3E">
+  <link rel="preload" as="fetch" crossorigin="anonymous" href="api/config">
+  <link rel="stylesheet" href="static/tailwind.css">
+  <link rel="stylesheet" href="static/styles.css">
+  <script src="static/vendor/chart.js" defer></script>
+  <script src="static/common.js" defer></script>
+  <script src="static/kline-modal.js" defer></script>
+  <script src="static/review.js" defer></script>
+</head>
+<body class="min-h-screen text-sm antialiased custom-scrollbar">
+  <!-- Full-Bleed Precision Swiss Masthead -->
+  <header class="bg-[#0e131b] border-b border-[#222b38] backdrop-blur-sm">
+    <div class="w-full max-w-[1680px] mx-auto px-3 sm:px-5 py-2 flex flex-col xl:flex-row xl:items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center justify-between xl:justify-start gap-x-3 gap-y-1.5">
+        <div class="flex items-center gap-2">
+          <svg class="w-4 h-4 text-[#f0b429] shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M1.5 3.5L14.5 11.5" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 2"/>
+            <path d="M2 12.5L6 8.5L9.2 10.2L14 3.5" stroke="#f1f5f9" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="10.8" cy="8" r="2" fill="#f0b429"/>
+          </svg>
+          <h1 class="text-lg sm:text-xl font-bold tracking-[-0.025em] text-[#f1f5f9]">主流趋势双向风控系统</h1>
+        </div>
+
+        <div class="hidden xl:block h-4 w-px bg-[#222b38]" aria-hidden="true"></div>
+
+        <div class="inline-flex flex-wrap items-center border border-[#283446] rounded-[4px] overflow-hidden bg-[#0b0e13] text-[11px]">
+          <span id="review-status-badge" class="px-2 py-0.5 font-medium bg-[#22c58b]/10 text-[#38d99f] inline-flex items-center gap-1.5 whitespace-nowrap" role="status" aria-live="polite">
+            <span class="w-1.5 h-1.5 rounded-full bg-[#22c58b]" aria-hidden="true"></span>
+            <span>等待复盘归档</span>
+          </span>
+          <span class="px-2 py-0.5 text-[#9fb0c5] bg-[#10151d] inline-flex items-center gap-1 whitespace-nowrap sm:border-l sm:border-[#222b38]">
+            <span class="font-sans">更新:</span>
+            <span id="review-updated-text" class="font-mono tabular-nums">--</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
+        <nav aria-label="全系统核心视图导航" class="inline-flex items-center border border-[#283446] rounded-[4px] divide-x divide-[#283446] overflow-hidden bg-[#0b0e13]">
+          <a href="index.html" class="px-2.5 sm:px-3 py-1 text-xs font-medium text-[#9fb0c5] hover:text-[#f1f5f9] hover:bg-[#151c27] transition-colors">策略驾驶舱</a>
+          <a href="account.html" class="px-2.5 sm:px-3 py-1 text-xs font-medium text-[#9fb0c5] hover:text-[#f1f5f9] hover:bg-[#151c27] transition-colors">账户数据分析</a>
+          <a href="playbook.html" class="px-2.5 sm:px-3 py-1 text-xs font-medium text-[#9fb0c5] hover:text-[#f1f5f9] hover:bg-[#151c27] transition-colors">双向趋势战法</a>
+          <a href="review.html" aria-current="page" class="px-2.5 sm:px-3 py-1 text-xs font-semibold bg-[#192231] text-[#f1f5f9] transition-colors">每日复盘</a>
+        </nav>
+
+        <div class="flex items-center gap-1.5">
+          <button id="btn-review-refresh" type="button" class="px-2.5 py-1 text-xs font-medium rounded-[4px] bg-[#151c27] hover:bg-[#1d2736] text-[#f1f5f9] border border-[#283446] hover:border-[#3b4d66] inline-flex items-center gap-1.5 transition-colors" title="重新加载每日复盘归档">
+            <svg class="w-3.5 h-3.5 text-[#9fb0c5]" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2.5V5.5H10.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>刷新</span>
+          </button>
+          <a data-tv-layout-link data-tv-layout-title="true" href="https://cn.tradingview.com/" target="_blank" rel="noopener noreferrer" class="btn-primary-cobalt px-2.5 py-1 text-xs rounded-[4px] inline-flex items-center gap-1 transition-colors" title="打开 TradingView 专属画线布局">
+            <span>TV 画线</span>
+            <svg class="w-3 h-3" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d="M3.5 8.5L8.5 3.5M8.5 3.5H4.5M8.5 3.5V7.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div class="w-full max-w-[1680px] mx-auto px-3 sm:px-5 py-3">
+    <main class="space-y-3">
+      <div id="review-load-status" role="status" aria-live="polite" class="ledger-frame px-4 py-3 text-xs text-[#9fb0c5] font-sans">正在读取每日复盘归档…</div>
+
+      <section id="review-workspace" aria-label="每日复盘总览与记录" class="space-y-3" hidden>
+        <!-- Top Discipline Overview + Score vs PnL Trend -->
+        <section aria-label="纪律评分总览与走势" class="ledger-frame overflow-hidden">
+          <div class="grid grid-cols-1 lg:grid-cols-12 bg-[#222b38] gap-px">
+            <div class="lg:col-span-5 grid grid-cols-1 sm:grid-cols-3 bg-[#222b38] gap-px">
+              <div class="ledger-cell px-4 py-3.5 flex flex-col justify-between gap-2">
+                <span class="font-medium text-xs text-[#9fb0c5]">累计复盘天数</span>
+                <div id="kpi-review-count" class="text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none">--</div>
+                <div class="text-[11px] font-sans text-[#7f91a8] border-t border-[#1c2532] pt-2">
+                  S≥90 · A≥80 · B≥70 · C≥60
+                </div>
+              </div>
+              <div class="ledger-cell px-4 py-3.5 flex flex-col justify-between gap-2">
+                <span class="font-medium text-xs text-[#9fb0c5]">平均纪律评分</span>
+                <div class="flex items-baseline gap-2">
+                  <span id="kpi-avg-score" class="text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none">--</span>
+                  <span id="kpi-avg-grade" class="px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono font-semibold hidden">--</span>
+                </div>
+                <div class="text-[11px] font-sans text-[#7f91a8] border-t border-[#1c2532] pt-2">
+                  入场30 · 风控30 · 保本20 · 频次20
+                </div>
+              </div>
+              <div class="ledger-cell px-4 py-3.5 flex flex-col justify-between gap-2">
+                <span class="font-medium text-xs text-[#9fb0c5]">最新一日表现</span>
+                <div class="flex items-baseline gap-2">
+                  <span id="kpi-latest-score" class="text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none">--</span>
+                  <span id="kpi-latest-grade" class="px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono font-semibold hidden">--</span>
+                </div>
+                <div id="kpi-latest-meta" class="text-[11px] font-mono tabular-nums text-[#9fb0c5] border-t border-[#1c2532] pt-2">--</div>
+              </div>
+            </div>
+
+            <div class="lg:col-span-7 bg-[#0e131b] px-4 py-3 flex flex-col justify-between">
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <h2 class="text-xs font-semibold text-[#f1f5f9]">纪律评分 × 当日净盈亏走势</h2>
+                <div class="flex items-center gap-3 text-[11px] font-mono text-[#9fb0c5]">
+                  <span class="inline-flex items-center gap-1"><span class="w-2 h-0.5 bg-[#f0b429]"></span>评分 (0-100)</span>
+                  <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-[2px] bg-[#22c58b]/70"></span>净盈亏 (U)</span>
+                </div>
+              </div>
+              <div class="relative h-[136px] w-full">
+                <canvas id="review-trend-chart" aria-label="每日复盘评分与盈亏走势图"></canvas>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Two-Column Workspace: Left Date Archive + Right Day Report -->
+        <section class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+          <aside aria-label="历史复盘日期列表" class="lg:col-span-4 xl:col-span-3 ledger-frame overflow-hidden">
+            <div class="px-3.5 py-2.5 bg-[#121822] border-b border-[#222b38] flex items-center justify-between gap-2">
+              <h2 class="text-xs font-semibold text-[#f1f5f9]">复盘档案日期</h2>
+              <div role="group" aria-label="按评分筛选" class="inline-flex items-center divide-x divide-[#283446] border border-[#283446] rounded-[4px] overflow-hidden bg-[#0b0e13] text-[11px]">
+                <button id="btn-filter-all" type="button" aria-pressed="true" class="review-filter-btn px-2 py-0.5 bg-[#192231] text-[#f1f5f9] font-semibold">全部</button>
+                <button id="btn-filter-low" type="button" aria-pressed="false" class="review-filter-btn px-2 py-0.5 text-[#9fb0c5] hover:bg-[#151c27]">低分 &lt;70</button>
+              </div>
+            </div>
+            <div id="review-date-list" class="divide-y divide-[#1c2532] max-h-[68vh] overflow-y-auto custom-scrollbar"></div>
+          </aside>
+
+          <article id="review-detail-panel" aria-label="单日复盘详情报告" class="lg:col-span-8 xl:col-span-9 space-y-3"></article>
+        </section>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

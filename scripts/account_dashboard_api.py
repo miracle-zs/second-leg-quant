@@ -815,7 +815,7 @@ def create_handler(
                 )
                 return
 
-            if path in ("/account.html", "/playbook.html"):
+            if path in ("/account.html", "/playbook.html", "/review.html"):
                 self._send_static_file(
                     web_root / path.lstrip("/"),
                     cache_control="no-cache",
@@ -889,6 +889,65 @@ def create_handler(
                         + b"}"
                     ),
                     "candidate_snapshot",
+                    send_body=send_body,
+                )
+                return
+
+            if path == "/api/reviews":
+                qs = parse_qs(parsed.query, keep_blank_values=True)
+                raw_limits = qs.get("limit") or ["60"]
+                if len(raw_limits) > 1:
+                    self._send_json_error(400, "Invalid reviews parameters", send_body=send_body)
+                    return
+                limit_str = raw_limits[0].strip()
+                if not (limit_str.isascii() and limit_str.isdigit()):
+                    self._send_json_error(400, "Invalid limit parameter", send_body=send_body)
+                    return
+                limit_val = int(limit_str)
+                if not (1 <= limit_val <= 365):
+                    self._send_json_error(400, "Invalid limit range", send_body=send_body)
+                    return
+                try:
+                    reviews = db_store.load_daily_reviews(database, limit=limit_val)
+                except sqlite3.Error as exc:
+                    self.log_error("SQLite error reading daily_reviews: %s", exc)
+                    self._send_json_error(500, "Database error", send_body=send_body)
+                    return
+                scores_list = [int(r["total_score"]) for r in reviews]
+                avg_score = round(sum(scores_list) / len(scores_list), 1) if scores_list else None
+                latest = reviews[0] if reviews else None
+                updated_at = max((str(r["updated_at"]) for r in reviews), default=None)
+                score_trend = [
+                    {
+                        "review_date": r["review_date"],
+                        "total_score": r["total_score"],
+                        "grade": r["grade"],
+                        "net_pnl": (r.get("metrics") or {}).get("net_pnl") if isinstance(r.get("metrics"), dict) else None,
+                    }
+                    for r in reversed(reviews)
+                ]
+                payload = {
+                    "updated_at": updated_at,
+                    "stats": {
+                        "count": len(reviews),
+                        "avg_score": avg_score,
+                        "latest_score": latest["total_score"] if latest else None,
+                        "latest_grade": latest["grade"] if latest else None,
+                        "latest_date": latest["review_date"] if latest else None,
+                    },
+                    "score_trend": score_trend,
+                    "reviews": reviews,
+                }
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                gz_body = _maybe_gzip(body)
+                etag, gz_etag = _etag_pair(body, gz_body)
+                self._send_cached_response(
+                    body,
+                    gz_body,
+                    "application/json; charset=utf-8",
+                    etag,
+                    gz_etag,
+                    cache_control="no-cache",
                     send_body=send_body,
                 )
                 return

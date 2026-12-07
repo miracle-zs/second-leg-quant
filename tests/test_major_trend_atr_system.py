@@ -28,6 +28,7 @@ import alert_risk_checks as arc  # noqa: E402
 import binance_client as bc  # noqa: E402
 import binance_position_client as bpc  # noqa: E402
 import config  # noqa: E402
+import daily_review_cli as drc  # noqa: E402
 import db_store  # noqa: E402
 import quant_metrics as qm  # noqa: E402
 import scan_second_leg_pool as ssp  # noqa: E402
@@ -983,10 +984,143 @@ class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
             self.assertEqual(btc["line_1h"]["slope"], "ASC")
             self.assertEqual([ln["id"] for ln in btc["lines_1h"]], ["L60_1"])
 
+    def test_daily_reviews_db_cli_validation_and_http_api(self) -> None:
+        from http.server import ThreadingHTTPServer
+        import threading
+        import urllib.error
+        import urllib.request
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "review_test.sqlite3"
+            report_payload = {
+                "daily_pnl": [
+                    {
+                        "date": "2026-12-06",
+                        "realized_pnl": -580.49,
+                        "fee": 60.49,
+                        "funding_fee": 0.87,
+                        "net_pnl": -640.11,
+                        "trades_count": 11,
+                        "wins": 1,
+                        "losses": 10,
+                        "breakeven": 0,
+                        "capital_base": 1217.43,
+                        "return_pct": -52.58,
+                    }
+                ],
+                "trade_history": [
+                    {"symbol": "ZECUSDT", "side": "SHORT", "closed_at": "2026-12-06 00:40:29"},
+                    {"symbol": "ETHUSDT", "side": "SHORT", "closed_at": "2026-12-06 09:18:59"},
+                ],
+            }
+            db_store.publish_report(db_path, report_payload)
+            db_store.record_signal_events(
+                db_path,
+                [
+                    {
+                        "symbol": "ETHUSDT",
+                        "direction": "SHORT",
+                        "signal_type": "FIVE_TF_RESONANCE",
+                        "price": 1350.0,
+                        "timestamp": 1796518800,
+                        "triggered_at": "2026-12-06T09:00:00+08:00",
+                    },
+                    {
+                        "symbol": "ZECUSDT",
+                        "direction": "SHORT",
+                        "signal_type": "BREAKOUT_15M",
+                        "price": 805.0,
+                        "timestamp": 1796522400,
+                        "triggered_at": "2026-12-06T10:00:00+08:00",
+                    },
+                ],
+            )
+
+            sample_review = {
+                "review_date": "2026-12-06",
+                "scores": {
+                    "entry_signal": {"label": "入场信号匹配度", "score": 16, "note": "仅顺大空开单，但多次无 15m 破位密集追空"},
+                    "risk_discipline": {"label": "风控与止损执行", "score": 14, "note": "亏损后频繁补空反手，缺少硬止损冷却"},
+                    "atr_management": {"label": "持仓与 ATR 保本", "score": 12, "note": "首单盈利 352U 后未守住利润窗口"},
+                    "position_sizing": {"label": "仓位与交易频次", "score": 8, "note": "单日 11 笔交易且手续费高达 60.49U"},
+                },
+                "summary": "大方向看空判断正确且首单大赚，但平仓后短时间内高密度追空 10 笔连损。",
+                "highlights": ["顺应 1h/4h 空头方向，隔夜 ZEC 空单兑现 +352.45U"],
+                "mistakes": ["ZEC 止盈后仅隔 25 分钟在非破位区重仓追空导致快速回撤"],
+                "trade_notes": [
+                    {
+                        "order_no": "ORD-051",
+                        "symbol": "ZECUSDT",
+                        "side": "SHORT",
+                        "entry_time": "2026-12-05 21:52:03",
+                        "closed_at": "2026-12-06 00:40:29",
+                        "entry_price": 796.13,
+                        "exit_price": 764.37,
+                        "net_pnl": 352.45,
+                        "pnl_pct": 3.99,
+                        "tag": "顺势主波段",
+                        "verdict": "GOOD",
+                        "comment": "精准吃到主力空头腿，成功落袋",
+                    }
+                ],
+                "action_items": ["单日同方向连亏 2 笔后强制暂停 1 小时"],
+            }
+            saved = drc.save_daily_review_from_payload(db_path, sample_review)
+            self.assertEqual(saved["total_score"], 50)
+            self.assertEqual(saved["grade"], "D")
+            self.assertEqual(saved["metrics"]["trades_count"], 11)
+            self.assertEqual(saved["metrics"]["win_rate_pct"], 9.1)
+            self.assertEqual(saved["metrics"]["signals_total"], 2)
+            self.assertEqual(saved["metrics"]["signals_breakout_15m"], 1)
+            self.assertEqual(saved["metrics"]["signals_five_tf"], 1)
+
+            # Invalid score exceeding max must crash loudly
+            bad_review = json.loads(json.dumps(sample_review))
+            bad_review["scores"]["entry_signal"]["score"] = 35
+            with self.assertRaises(ValueError):
+                db_store.upsert_daily_review(db_path, bad_review)
+
+            # Verify live HTTP routes /review.html & /api/reviews
+            handler_cls = ada.create_handler(db_path)
+            server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                html_resp = urllib.request.urlopen(f"http://127.0.0.1:{port}/review.html").read().decode("utf-8")
+                self.assertIn("每日交易复盘", html_resp)
+                self.assertIn("review-date-list", html_resp)
+
+                api_data = json.loads(
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/api/reviews?limit=30").read().decode("utf-8")
+                )
+                self.assertEqual(api_data["stats"]["count"], 1)
+                self.assertEqual(api_data["stats"]["latest_score"], 50)
+                self.assertEqual(api_data["stats"]["latest_grade"], "D")
+                self.assertEqual(len(api_data["score_trend"]), 1)
+                self.assertEqual(api_data["reviews"][0]["review_date"], "2026-12-06")
+
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/api/reviews?limit=999")
+                self.assertEqual(ctx.exception.code, 400)
+            finally:
+                server.shutdown()
+                server.server_close()
+
     def test_v4_html_shells_and_js_runtime_in_node(self) -> None:
         index_html = (ROOT_DIR / "web" / "index.html").read_text(encoding="utf-8")
         account_html = (ROOT_DIR / "web" / "account.html").read_text(encoding="utf-8")
         playbook_html = (ROOT_DIR / "web" / "playbook.html").read_text(encoding="utf-8")
+        review_html = (ROOT_DIR / "web" / "review.html").read_text(encoding="utf-8")
+        for page_name, html_text in (
+            ("index.html", index_html),
+            ("account.html", account_html),
+            ("playbook.html", playbook_html),
+            ("review.html", review_html),
+        ):
+            self.assertIn('href="review.html"', html_text, f"{page_name} must include 每日复盘 navigation tab")
+        self.assertIn("review-trend-chart", review_html)
+        self.assertIn("review-detail-panel", review_html)
 
         self.assertIn("主流趋势双向风控系统", index_html)
         self.assertIn("watchlist-cockpit-grid", index_html)
@@ -1094,7 +1228,7 @@ sandbox.window = sandbox;
 sandbox.global = sandbox;
 vm.createContext(sandbox);
 
-for (const f of ['common.js', 'kline-modal.js', 'signal-charts.js', 'candidates-render.js', 'account-tables.js']) {
+for (const f of ['common.js', 'kline-modal.js', 'signal-charts.js', 'candidates-render.js', 'account-tables.js', 'review.js']) {
   vm.runInContext(fs.readFileSync(path.join(webDir, f), 'utf8'), sandbox, { filename: f });
 }
 sandbox.SecondLegCommon.setTvLayoutId('ig0LuDL8');
@@ -1395,6 +1529,64 @@ const coreAttrHtml = getEl('history-attribution-strip').innerHTML;
 assert.ok(coreAttrHtml.includes('核心币归因') && coreAttrHtml.includes('BTC') && coreAttrHtml.includes('ZEC'), 'Core attribution strip should show core coins');
 assert.ok(!coreAttrHtml.includes('ACE'), 'Core attribution strip must exclude non-watchlist altcoins when toggle is on');
 getEl('btn-history-watchlist-only').setAttribute('aria-pressed', 'false');
+
+// 4. Test review.js daily review dashboard rendering, grade badges, low-score filtering & clickable symbol links
+const RV = sandbox.SecondLegReview;
+RV.applyPayload({
+  updated_at: '2026-12-08T01:05:00+08:00',
+  stats: { count: 2, avg_score: 68.5, latest_score: 85, latest_grade: 'A', latest_date: '2026-12-07' },
+  score_trend: [
+    { review_date: '2026-12-06', total_score: 52, grade: 'D', net_pnl: -640.11 },
+    { review_date: '2026-12-07', total_score: 85, grade: 'A', net_pnl: 145.5 },
+  ],
+  reviews: [
+    {
+      review_date: '2026-12-07',
+      total_score: 85,
+      grade: 'A',
+      updated_at: '2026-12-08T01:05:00+08:00',
+      scores: {
+        entry_signal: { label: '入场信号匹配度', score: 26, max: 30, note: '严格等待 15m 实体破位' },
+        risk_discipline: { label: '风控与止损执行', score: 25, max: 30, note: '破 1h 防守线果断离场' },
+        atr_management: { label: '持仓与 ATR 保本', score: 17, max: 20, note: '按保本线稳步锁定利润' },
+        position_sizing: { label: '仓位与交易频次', score: 17, max: 20, note: '频率明显下降' },
+      },
+      metrics: { net_pnl: 145.5, realized_pnl: 158.0, fee: 12.5, trades_count: 3, wins: 2, losses: 1, win_rate_pct: 66.7, signals_total: 12, signals_breakout_15m: 2, signals_five_tf: 10 },
+      summary: '今日严守 15m 破位纪律，整体收益与净值稳定回升。',
+      highlights: ['开仓前先画好 1h 防守线'],
+      mistakes: ['午盘一笔小试探略早'],
+      trade_notes: [
+        { order_no: 'ORD-062', symbol: 'BTCUSDT', side: 'LONG', entry_time: '2026-12-07 23:00:00', closed_at: '2026-12-07 23:55:00', entry_price: 46500, exit_price: 47000, net_pnl: 145.5, pnl_pct: 1.07, tag: '15m突破', verdict: 'GOOD', comment: '突破后顺利吃肉' },
+      ],
+      action_items: ['继续保持只跟高信噪比信号'],
+    },
+    {
+      review_date: '2026-12-06',
+      total_score: 52,
+      grade: 'D',
+      updated_at: '2026-12-07T10:00:00+08:00',
+      scores: {
+        entry_signal: { label: '入场信号匹配度', score: 16, max: 30, note: '追空过多' },
+        risk_discipline: { label: '风控与止损执行', score: 14, max: 30, note: '止损后反复重入' },
+        atr_management: { label: '持仓与 ATR 保本', score: 12, max: 20, note: '利润回吐' },
+        position_sizing: { label: '仓位与交易频次', score: 10, max: 20, note: '单日11笔过度交易' },
+      },
+      metrics: { net_pnl: -640.11, realized_pnl: -580.49, fee: 60.49, trades_count: 11, wins: 1, losses: 10, win_rate_pct: 9.1 },
+      summary: '大方向正确但过度频繁追空磨损净值。',
+      highlights: ['隔夜 ZEC 空单盈利'],
+      mistakes: ['连损期间情绪化补单'],
+      trade_notes: [],
+      action_items: ['连损两单强制冷静'],
+    },
+  ],
+});
+assert.strictEqual(getEl('kpi-review-count').textContent, '2 天');
+assert.strictEqual(getEl('kpi-avg-score').textContent, '68.5');
+assert.strictEqual(getEl('kpi-latest-score').textContent, '85');
+assert.ok(getEl('review-date-list').innerHTML.includes('2026-12-07') && getEl('review-date-list').innerHTML.includes('2026-12-06'));
+assert.ok(getEl('review-detail-panel').innerHTML.includes('ORD-062') && getEl('review-detail-panel').innerHTML.includes('btn-review-kline') && getEl('review-detail-panel').innerHTML.includes('明日纪律执行清单'));
+RV.setLowScoreFilter(true);
+assert.ok(getEl('review-date-list').innerHTML.includes('2026-12-06') && !getEl('review-date-list').innerHTML.includes('2026-12-07'), 'Low-score filter must keep only <70 review days');
 console.log('NODE_VM_OK');
 """
         proc = subprocess.run(
