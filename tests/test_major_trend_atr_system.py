@@ -1229,6 +1229,35 @@ SC.renderSignalSeriesGrid(
 );
 assert.ok(sigGridEl.innerHTML.includes('做多新高 ↑') && sigGridEl.innerHTML.includes('3m前') && sigGridEl.innerHTML.includes('近 48h 暂无信号') && sigGridEl.innerHTML.includes('btn-signal-open-kline'), 'Expected signal series cards, age tag, clickable title & empty state');
 
+// 2c. Verify signal-charts prevents Chart.js right-border clipping and does not paint opaque badges over datasets
+const createdCharts = [];
+sandbox.Chart = function MockChart(_ctx, config) {
+  createdCharts.push(config);
+  this.destroy = () => {};
+};
+const canvasMock = makeEl();
+canvasMock.getContext = () => ({});
+const sigGridWithCanvas = makeEl();
+sigGridWithCanvas.querySelector = () => canvasMock;
+const refNowMs = 1796541500000 + 120000;
+SC.renderSignalSeriesGrid(
+  sigGridWithCanvas,
+  ['BTCUSDT'],
+  new Map([['BTCUSDT', mockSigs]]),
+  { sideFilter: 'ALL', hours: 48, pricesBySym: new Map([['BTCUSDT', 91250]]), nowMs: refNowMs }
+);
+assert.strictEqual(createdCharts.length, 1, 'Expected Chart instance created for BTCUSDT');
+const cfg = createdCharts[0];
+assert.ok(cfg.data.datasets.every((ds) => ds.clip === false), 'Signal datasets must disable chartArea clipping so latest signals are never sliced in half');
+assert.ok(cfg.options.scales.x.max > refNowMs, 'X-axis max must include right breathing padding beyond nowMs');
+const builtAxis = { ticks: [] };
+cfg.options.scales.x.afterBuildTicks(builtAxis);
+assert.strictEqual(builtAxis.ticks.length, 3);
+assert.strictEqual(builtAxis.ticks[2].value, refNowMs, 'Rightmost X tick must anchor at nowMs ("现在")');
+const livePlugin = cfg.plugins.find((p) => p && p.id === 'livePriceLine');
+assert.ok(livePlugin && typeof livePlugin.beforeDatasetsDraw === 'function' && typeof livePlugin.afterDraw === 'function' && !livePlugin.afterDatasetsDraw, 'Live price line must draw behind datasets and place price badge on right Y-axis outside chartArea');
+sandbox.Chart = undefined;
+
 // 3. Test account-tables.js bidirectional SHORT monitoring, missing-ATR transparency, 1h chart chip & clickable attribution
 const T = sandbox.SecondLegAccountTables;
 const positionsWithMissingAtr = [

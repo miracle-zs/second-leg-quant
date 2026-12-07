@@ -146,6 +146,8 @@
     const windowMs = Math.max(1, Number(hours) || 48) * 3600 * 1000;
     const axisMaxX = Number.isFinite(nowMs) ? nowMs : Date.now();
     const axisMinX = axisMaxX - windowMs;
+    const rightPadMs = Math.round(windowMs * 0.025);
+    const axisMidX = Math.round((axisMinX + axisMaxX) / 2);
     const showLong = sideFilter === 'ALL' || sideFilter === 'LONG';
     const showShort = sideFilter === 'ALL' || sideFilter === 'SHORT';
 
@@ -209,6 +211,7 @@
           pointHoverRadius: 7,
           borderWidth: 2,
           tension: 0.12,
+          clip: false,
           fill: false,
         });
       }
@@ -227,6 +230,7 @@
           pointHoverRadius: 7,
           borderWidth: 2,
           tension: 0.12,
+          clip: false,
           fill: false,
         });
       }
@@ -240,7 +244,7 @@
 
       const livePricePlugin = {
         id: 'livePriceLine',
-        afterDatasetsDraw(chartInstance) {
+        beforeDatasetsDraw(chartInstance) {
           if (validPrice === null) return;
           const { ctx: c, chartArea, scales } = chartInstance;
           if (!chartArea || !scales || !scales.y) return;
@@ -255,21 +259,37 @@
           c.lineTo(chartArea.right, yPos);
           c.stroke();
           c.setLineDash([]);
-          const label = `现价 ${formatCompactAxisPrice(validPrice)}`;
+          c.font = 'bold 9px "JetBrains Mono", monospace';
+          c.fillStyle = 'rgba(138, 184, 255, 0.72)';
+          c.textAlign = 'left';
+          c.textBaseline = yPos - chartArea.top < 14 ? 'top' : 'bottom';
+          c.fillText('现价', chartArea.left + 4, yPos - chartArea.top < 14 ? yPos + 3 : yPos - 3);
+          c.restore();
+        },
+        afterDraw(chartInstance) {
+          if (validPrice === null) return;
+          const { ctx: c, chartArea, scales, width } = chartInstance;
+          if (!chartArea || !scales || !scales.y) return;
+          const yPos = scales.y.getPixelForValue(validPrice);
+          if (!Number.isFinite(yPos) || yPos < chartArea.top - 2 || yPos > chartArea.bottom + 2) return;
+          c.save();
+          const label = formatCompactAxisPrice(validPrice);
           c.font = 'bold 10px "JetBrains Mono", monospace';
-          const textW = c.measureText(label).width;
-          const padX = 5;
-          const boxW = textW + padX * 2;
+          const padX = 4;
           const boxH = 15;
-          const boxX = Math.max(chartArea.left + 2, chartArea.right - boxW - 4);
-          let boxY = yPos - boxH - 3;
-          if (boxY < chartArea.top + 2) boxY = Math.min(chartArea.bottom - boxH - 2, yPos + 3);
-          c.fillStyle = 'rgba(11, 14, 19, 0.9)';
+          const gutterW = Math.max(24, width - chartArea.right - 2);
+          const textW = c.measureText(label).width;
+          const boxW = Math.min(gutterW, Math.max(textW + padX * 2, gutterW - 1));
+          const boxX = chartArea.right + 1;
+          const halfH = boxH / 2;
+          const centerY = Math.max(chartArea.top + halfH + 1, Math.min(chartArea.bottom - halfH - 1, yPos));
+          const boxY = Math.round(centerY - halfH);
+          c.fillStyle = '#15253d';
           c.fillRect(boxX, boxY, boxW, boxH);
-          c.strokeStyle = 'rgba(138, 184, 255, 0.45)';
+          c.strokeStyle = 'rgba(138, 184, 255, 0.75)';
           c.lineWidth = 1;
           c.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
-          c.fillStyle = '#8ab8ff';
+          c.fillStyle = '#dbeafe';
           c.textAlign = 'left';
           c.textBaseline = 'middle';
           c.fillText(label, boxX + padX, boxY + boxH / 2 + 0.5);
@@ -333,12 +353,18 @@
             x: {
               type: 'linear',
               min: axisMinX,
-              max: axisMaxX,
+              max: axisMaxX + rightPadMs,
               grid: { color: '#18202c' },
               border: { color: '#222b38' },
+              afterBuildTicks: (axis) => {
+                axis.ticks = [
+                  { value: axisMinX },
+                  { value: axisMidX },
+                  { value: axisMaxX },
+                ];
+              },
               ticks: {
                 color: '#7f91a8',
-                maxTicksLimit: 4,
                 font: { family: '"JetBrains Mono", monospace', size: 10 },
                 callback: (val) => {
                   const num = Number(val);
@@ -351,6 +377,9 @@
               position: 'right',
               suggestedMin: Math.max(0, minY - yPad),
               suggestedMax: maxY + yPad,
+              afterFit: (scale) => {
+                scale.width = Math.max(scale.width || 0, 56);
+              },
               grid: { color: '#18202c' },
               border: { color: '#222b38' },
               ticks: {
