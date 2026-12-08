@@ -231,9 +231,10 @@
       const pnlVal = isFiniteNum(m.net_pnl) ? Number(m.net_pnl) : null;
       const pnlCls = pnlVal === null ? 'text-[#9fb0c5]' : (pnlVal >= 0 ? 'text-[#38d99f]' : 'text-[#f8717e]');
       const pnlText = pnlVal === null ? '--' : formatSignedUsd(pnlVal);
-      const tradesText = isFiniteNum(m.trades_count) ? `${Number(m.trades_count)} 笔` : '';
+      const ordersText = isFiniteNum(m.orders_count) && Number(m.orders_count) > 0 ? `下单 ${Number(m.orders_count)} 笔` : '';
+      const tradesText = isFiniteNum(m.trades_count) ? `结算 ${Number(m.trades_count)} 轮` : '';
       const wrText = isFiniteNum(m.win_rate_pct) ? `胜率 ${Number(m.win_rate_pct).toFixed(0)}%` : '';
-      const metaSub = [tradesText, wrText].filter(Boolean).join(' · ') || '空仓观察日';
+      const metaSub = [ordersText || tradesText, wrText].filter(Boolean).join(' · ') || '空仓观察日';
 
       return `<button type="button" data-review-date="${escapeHtml(r.review_date)}" class="review-date-btn w-full text-left px-3.5 py-2.5 flex flex-col gap-1 transition-colors border-l-2 ${
         isSelected
@@ -375,7 +376,8 @@
               <span>当日净盈亏 <strong class="${pnlCls}">${escapeHtml(pnlVal === null ? '--' : formatSignedUsd(pnlVal))}</strong></span>
               ${realizedVal !== null ? `<span>已实现 ${escapeHtml(formatSignedUsd(realizedVal))}</span>` : ''}
               ${feeVal !== null ? `<span>手续费 $${escapeHtml(feeVal.toFixed(2))}</span>` : ''}
-              ${isFiniteNum(m.trades_count) ? `<span>成交流水 ${Number(m.trades_count)} 笔 (${Number(m.wins || 0)}胜/${Number(m.losses || 0)}负)</span>` : ''}
+              ${isFiniteNum(m.orders_count) && Number(m.orders_count) > 0 ? `<span>当日委托 ${Number(m.orders_count)} 笔</span>` : ''}
+              ${isFiniteNum(m.trades_count) ? `<span>平仓结算 ${Number(m.trades_count)} 轮 (${Number(m.wins || 0)}胜/${Number(m.losses || 0)}负)</span>` : ''}
               ${signalCountText ? `<span>${escapeHtml(signalCountText)}</span>` : ''}
             </div>
           </div>

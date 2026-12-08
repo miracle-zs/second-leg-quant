@@ -1014,6 +1014,19 @@ class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
                 ],
             }
             db_store.publish_report(db_path, report_payload)
+            with db_store.transaction(db_path) as conn:
+                conn.execute(
+                    "INSERT INTO trade_fills (symbol, trade_id, timestamp, payload) VALUES (?, ?, ?, ?)",
+                    ("ZECUSDT", "F1", 1796518800000, json.dumps({"orderId": 1001})),
+                )
+                conn.execute(
+                    "INSERT INTO trade_fills (symbol, trade_id, timestamp, payload) VALUES (?, ?, ?, ?)",
+                    ("ZECUSDT", "F2", 1796518801000, json.dumps({"orderId": 1001})),
+                )
+                conn.execute(
+                    "INSERT INTO trade_fills (symbol, trade_id, timestamp, payload) VALUES (?, ?, ?, ?)",
+                    ("ETHUSDT", "F3", 1796522400000, json.dumps({"orderId": 1002})),
+                )
             db_store.record_signal_events(
                 db_path,
                 [
@@ -1068,6 +1081,7 @@ class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
             saved = drc.save_daily_review_from_payload(db_path, sample_review)
             self.assertEqual(saved["total_score"], 50)
             self.assertEqual(saved["grade"], "D")
+            self.assertEqual(saved["metrics"]["orders_count"], 2)
             self.assertEqual(saved["metrics"]["trades_count"], 11)
             self.assertEqual(saved["metrics"]["win_rate_pct"], 9.1)
             self.assertEqual(saved["metrics"]["signals_total"], 2)

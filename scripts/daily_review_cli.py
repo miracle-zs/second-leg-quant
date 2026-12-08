@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
@@ -20,7 +21,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from config import BEIJING_TZ, DEFAULT_DB_PATH, normalize_futures_symbol  # noqa: E402
+from config import BEIJING_TZ, DEFAULT_DB_PATH, normalize_futures_symbol, open_sqlite_connection  # noqa: E402
 import db_store  # noqa: E402
 
 
@@ -35,6 +36,7 @@ def compute_objective_day_metrics(database: Path, review_date: str) -> dict[str,
         "fee": 0.0,
         "funding_fee": 0.0,
         "net_pnl": 0.0,
+        "orders_count": 0,
         "trades_count": 0,
         "wins": 0,
         "losses": 0,
@@ -84,6 +86,23 @@ def compute_objective_day_metrics(database: Path, review_date: str) -> dict[str,
     t_cnt = int(metrics["trades_count"])
     if t_cnt > 0:
         metrics["win_rate_pct"] = round(float(metrics["wins"]) / t_cnt * 100.0, 1)
+
+    if database.exists():
+        with closing(open_sqlite_connection(database, readonly=True)) as conn:
+            has_fills = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trade_fills'"
+            ).fetchone()
+            if has_fills:
+                fill_rows = conn.execute(
+                    "SELECT trade_id, payload FROM trade_fills WHERE timestamp >= ? AND timestamp < ?",
+                    (start_ts * 1000, end_ts * 1000),
+                ).fetchall()
+                distinct_orders: set[str] = set()
+                for tid, payload_json in fill_rows:
+                    p = json.loads(payload_json)
+                    oid = p.get("orderId")
+                    distinct_orders.add(str(oid) if oid is not None else f"fill:{tid}")
+                metrics["orders_count"] = len(distinct_orders)
 
     events = db_store.load_signal_events(database, since_ts=start_ts, limit=None)
     day_events = [ev for ev in events if start_ts <= int(ev["timestamp"]) < end_ts]
