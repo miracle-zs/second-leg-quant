@@ -1007,12 +1007,20 @@ class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
             {"timestamp": 1000, "equity": 477.91, "raw_equity": 477.91},
             {"timestamp": 2000, "equity": 740.13, "raw_equity": 740.13},
             {"timestamp": 3000, "equity": 84.97, "raw_equity": 84.97},
+            {"timestamp": 4000, "equity": 184.97, "raw_equity": 184.97},
         ]
-        # +513 USDT deposited before timestamp 3000 while losing peak profit + deposit
-        qm._recompute_curve_drawdowns(curve, initial_equity=477.91, effective_transfers=[(2500, 513.0)])
-        self.assertAlmostEqual(curve[-1]["drawdown_usd"], 1168.16, places=2)
-        self.assertLessEqual(curve[-1]["drawdown_pct"], 100.0)
-        self.assertAlmostEqual(curve[-1]["drawdown_pct"], 93.22, places=2)
+        # +513 USDT deposited before timestamp 3000 while losing peak profit + deposit, then -200 withdrawn before 4000
+        qm._recompute_curve_drawdowns(
+            curve,
+            initial_equity=477.91,
+            effective_transfers=[(2500, 513.0), (3500, -200.0)],
+        )
+        self.assertAlmostEqual(curve[1]["net_invested"], 477.91, places=2)
+        self.assertAlmostEqual(curve[2]["net_invested"], 990.91, places=2)
+        self.assertAlmostEqual(curve[3]["net_invested"], 790.91, places=2)
+        self.assertAlmostEqual(curve[2]["drawdown_usd"], 1168.16, places=2)
+        self.assertLessEqual(curve[2]["drawdown_pct"], 100.0)
+        self.assertAlmostEqual(curve[2]["drawdown_pct"], 93.22, places=2)
 
     def test_drawings_summary_payload_parses_latest_15m_and_1h_lines(self) -> None:
         with tempfile.TemporaryDirectory() as td:

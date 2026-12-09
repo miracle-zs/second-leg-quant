@@ -202,6 +202,7 @@ def _make_initial_curve_point(
         "datetime": dt_str,
         "equity": round(initial_equity, 2),
         "cash": round(initial_equity, 2),
+        "net_invested": round(initial_equity, 2),
         "cumulative_pnl": 0.0,
         "drawdown_usd": 0.0,
         "drawdown_pct": 0.0,
@@ -253,6 +254,7 @@ def _recompute_curve_drawdowns(
             bucket_max_dd_usd = max(bucket_max_dd_usd, dd_usd)
             bucket_max_dd_pct = max(bucket_max_dd_pct, dd_pct)
 
+        pt["net_invested"] = round(initial_equity + net_flow, 2)
         pt["cumulative_pnl"] = round(adjusted_equity - initial_equity, 2)
         pt["drawdown_usd"] = dd_usd
         pt["drawdown_pct"] = dd_pct

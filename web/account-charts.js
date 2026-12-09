@@ -423,20 +423,28 @@
         const baselineVal = hasInitialCapital
           ? (Number(summary.initial_capital) + (isFiniteNumber(summary.net_external_transfers) ? Number(summary.net_external_transfers) : 0))
           : null;
+        const baselineSeries = chartEquityCurve.map((pt) => {
+          if (isFiniteNumber(pt.net_invested)) return Number(pt.net_invested);
+          if (isFiniteNumber(pt.equity) && isFiniteNumber(pt.cumulative_pnl)) {
+            return Number((Number(pt.equity) - Number(pt.cumulative_pnl)).toFixed(2));
+          }
+          return baselineVal;
+        });
         const hasTransfers = isFiniteNumber(summary.net_external_transfers) && Math.abs(Number(summary.net_external_transfers)) >= 0.01;
         setText('equity-baseline-legend-label', hasTransfers ? '净投入线' : '本金线');
         if (hasInitialCapital) {
           datasets.push({
             label: hasTransfers ? '净投入基准线' : '本金基准线',
-            data: chartEquityCurve.map(() => baselineVal),
+            data: baselineSeries,
             borderColor: '#7f91a8',
             borderDash: [4, 4],
             borderWidth: 1.2,
+            stepped: 'before',
             pointRadius: 0,
             fill: false,
           });
         }
-        const allNonNegative = eqValues.every((v) => v >= 0) && (baselineVal === null || baselineVal >= 0);
+        const allNonNegative = eqValues.every((v) => v >= 0) && baselineSeries.every((v) => v === null || v >= 0);
         upsertChart('eq', eqCanvas, {
           type: 'line',
           plugins: [emptyStatePlugin],
@@ -453,11 +461,12 @@
                 callbacks: {
                   label: (c) => {
                     const baseLine = c.dataset.label + ': ' + formatMoneyShort(c.raw);
-                    if (c.datasetIndex === 0 && isFiniteNumber(baselineVal) && baselineVal > 0 && isFiniteNumber(c.raw)) {
-                      const diff = Number(c.raw) - baselineVal;
-                      const pct = (diff / baselineVal) * 100;
+                    const pointBaseline = isFiniteNumber(baselineSeries[c.dataIndex]) ? Number(baselineSeries[c.dataIndex]) : baselineVal;
+                    if (c.datasetIndex === 0 && isFiniteNumber(pointBaseline) && pointBaseline > 0 && isFiniteNumber(c.raw)) {
+                      const diff = Number(c.raw) - pointBaseline;
+                      const pct = (diff / pointBaseline) * 100;
                       const sign = pct > 0 ? '+' : '';
-                      return [baseLine, '较基准: ' + formatMoneyShort(diff, { signed: true }) + ' (' + sign + pct.toFixed(2) + '%)'];
+                      return [baseLine, '较当时净投入: ' + formatMoneyShort(diff, { signed: true }) + ' (' + sign + pct.toFixed(2) + '%)'];
                     }
                     return baseLine;
                   },
