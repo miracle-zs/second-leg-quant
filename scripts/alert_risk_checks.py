@@ -65,6 +65,10 @@ _FIVE_TF_RESONANCE_SPECS: tuple[tuple[str, int], ...] = (
     ("1m", 60),
 )
 _FIVE_TF_KLINE_LIMIT = 50
+_EMA10_PULLBACK_TOUCH_TOLERANCE = 0.0005  # 允许进入 live 15m EMA10 ±0.05% 触线缓冲区即触发
+_EMA10_PULLBACK_MAX_OVERSHOOT = 0.01      # 超过 EMA10 逾 1.0% 视为已深度跌破/涨穿，不再提示回踩加仓
+_EMA10_PULLBACK_MIN_PREV_CLOSE_SIDE = -0.001
+_EMA10_PULLBACK_COOLDOWN_SEC = 1800       # 同持仓至少间隔 30 分钟 (2 根 15m K 线) 再报下一次回踩加仓
 
 
 def _get_candle_executor() -> ThreadPoolExecutor:
@@ -1947,3 +1951,213 @@ def check_feature_4_trailing_stops(
             pos_store.save()
 
     return events
+
+
+def check_position_15m_ema10_pullback(
+    notifier: ServerChanNotifier,
+    pos_store: PositionStore,
+    layout_id: str = DEFAULT_TV_LAYOUT_ID,
+    *,
+    now_ts: Optional[float] = None,
+    tf_trend_cache: Optional[Dict[tuple[str, str], dict[str, Any]]] = None,
+    price_cache: Optional[Dict[str, float]] = None,
+    candle_fetcher: Optional[Callable[[str, str, int], list[dict]]] = None,
+) -> List[dict]:
+    """
+    持仓盘中触及 15m EMA10 顺势加仓提醒（多空对称 · 每 10s 实时巡检）:
+    1. 仅对当前活跃持仓且未触发破线硬止损、距离上次加仓提醒 >= 30 分钟的标的生效。
+    2. 复用已收盘 15m K 线 EMA(5/10) 与实时成交价递推盘中 live EMA5 / live EMA10。
+    3. 当 15m EMA(5/10) 仍保持持仓同向排列、上一根 15m 收盘未破 EMA10，且实时价格盘中进入
+       live EMA10 触线带（LONG <= +0.05%~-1.0%；SHORT >= -0.05%~+1.0%）时立即推送加仓提醒。
+    """
+    initial_open = [dict(p) for p in pos_store.get_open_positions()]
+    if not initial_open:
+        return []
+
+    eval_ts = float(now_ts) if now_ts is not None else time.time()
+    bucket_15m = int(eval_ts // 900) * 900
+
+    eligible: list[dict[str, Any]] = []
+    for pos in initial_open:
+        if pos.get("stop_loss_notified"):
+            continue
+        last_bucket = pos.get("ema10_pullback_last_bucket")
+        if last_bucket is not None and (bucket_15m - int(last_bucket)) < _EMA10_PULLBACK_COOLDOWN_SEC:
+            continue
+        eligible.append(pos)
+
+    if not eligible:
+        return []
+
+    cache = tf_trend_cache if tf_trend_cache is not None else {}
+    fetch_candles = (
+        candle_fetcher
+        if candle_fetcher is not None
+        else (lambda s, iv, lim: get_closed_candles(s, interval=iv, limit=lim, allow_empty=False))
+    )
+
+    trend_by_sym: dict[str, dict[str, Any]] = {}
+    for pos in eligible:
+        sym = normalize_futures_symbol(pos["symbol"])
+        if not sym or sym in trend_by_sym:
+            continue
+        cache_key = (sym, "15m")
+        cached = cache.get(cache_key)
+        if cached is not None and cached.get("bucket") == bucket_15m:
+            trend_by_sym[sym] = cached
+            continue
+        try:
+            bars = fetch_candles(sym, "15m", _FIVE_TF_KLINE_LIMIT)
+        except (BinanceAPIError, HttpError, TimeoutError, OSError) as e:
+            logger.warning(f"15m EMA10 回踩检测拉取 {sym} K线失败: {e}")
+            continue
+        if not bars:
+            continue
+        direction, ema5, ema10, spread_pct = scanner.evaluate_timeframe_trend(
+            bars, fast=5, slow=10, neutral_band_pct=0.03
+        )
+        last_bar = bars[-1]
+        open_time = int(last_bar["open_time"])
+        entry = {
+            "bucket": bucket_15m,
+            "direction": direction,
+            "ema5": ema5,
+            "ema10": ema10,
+            "spread_pct": spread_pct,
+            "close": float(last_bar["close"]),
+            "open_time": open_time,
+            "close_time": int(last_bar["close_time"]),
+        }
+        if open_time >= bucket_15m - 900:
+            cache[cache_key] = entry
+        trend_by_sym[sym] = entry
+
+    if not trend_by_sym:
+        return []
+
+    resolved_prices: dict[str, float] = dict(price_cache) if price_cache else {}
+    missing_syms = [
+        clean_symbol(p["symbol"])
+        for p in eligible
+        if normalize_futures_symbol(p["symbol"]) in trend_by_sym
+        and not resolved_prices.get(p["symbol"])
+        and not resolved_prices.get(clean_symbol(p["symbol"]))
+    ]
+    if missing_syms:
+        try:
+            resolved_prices.update(fetch_ticker_prices(missing_syms))
+        except BinanceAPIError as e:
+            logger.warning(f"15m EMA10 回踩检测获取实时行情失败: {e}")
+
+    if not resolved_prices:
+        return []
+
+    alpha_5 = 2.0 / 6.0
+    alpha_10 = 2.0 / 11.0
+    pending_alerts: list[tuple[tuple[str, str], str, str, dict[str, Any]]] = []
+
+    for pos in eligible:
+        sym = normalize_futures_symbol(pos["symbol"])
+        side = normalize_position_side(pos.get("side"))
+        sym_clean = clean_symbol(sym)
+        tf_info = trend_by_sym.get(sym)
+        if tf_info is None:
+            continue
+
+        prev_ema5 = _parse_optional_finite_float(tf_info.get("ema5"))
+        prev_ema10 = _parse_optional_finite_float(tf_info.get("ema10"))
+        prev_close = _parse_optional_finite_float(tf_info.get("close"))
+        if (
+            prev_ema5 is None
+            or prev_ema10 is None
+            or prev_close is None
+            or prev_ema10 <= 0
+        ):
+            continue
+
+        raw_curr = resolved_prices.get(sym)
+        if raw_curr is None:
+            raw_curr = resolved_prices.get(sym_clean)
+        curr_price = _parse_optional_finite_float(raw_curr)
+        if curr_price is None or curr_price <= 0:
+            continue
+
+        dir_sign = 1.0 if side == "LONG" else -1.0
+        if (prev_ema5 - prev_ema10) * dir_sign <= 0:
+            continue
+        prev_close_side = ((prev_close - prev_ema10) / prev_ema10) * dir_sign
+        if prev_close_side < _EMA10_PULLBACK_MIN_PREV_CLOSE_SIDE:
+            continue
+
+        live_ema5 = curr_price * alpha_5 + prev_ema5 * (1.0 - alpha_5)
+        live_ema10 = curr_price * alpha_10 + prev_ema10 * (1.0 - alpha_10)
+        if live_ema10 <= 0 or (live_ema5 - live_ema10) * dir_sign <= 0:
+            continue
+
+        dist_signed = ((curr_price - live_ema10) / live_ema10) * dir_sign
+        if not (-_EMA10_PULLBACK_MAX_OVERSHOOT <= dist_signed <= _EMA10_PULLBACK_TOUCH_TOLERANCE):
+            continue
+
+        entry_price = float(pos["entry_price"])
+        pnl_pct = ((curr_price - entry_price) * dir_sign / entry_price) * 100.0 if entry_price > 0 else 0.0
+        dist_raw_pct = ((curr_price - live_ema10) / live_ema10) * 100.0
+        side_cn = "多单 (LONG)" if side == "LONG" else "空单 (SHORT)"
+        add_action = "顺势加多" if side == "LONG" else "顺势加空"
+        add_count_next = int(pos.get("ema10_pullback_count") or 0) + 1
+        tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
+        tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
+
+        title = f"⚡ 【15m 触及 EMA10 加仓】{sym} [{side}] 盘中回踩 ${format_alert_price(live_ema10)}"
+        desp = f"""### ⚡ 【15m 盘中触及 EMA10】{add_action}窗口提醒（第 {add_count_next} 次）！
+
+- **持仓标的**: `{sym}` · **{side_cn}**
+- **当前实时价**: `${format_alert_price(curr_price)}`
+- **15m 实时 EMA10**: `${format_alert_price(live_ema10)}` (偏离 `{dist_raw_pct:+.2f}%`)
+- **15m 实时 EMA5**: `${format_alert_price(live_ema5)}` (仍保持顺向排列)
+- **当前开仓均价**: `${format_alert_price(entry_price)}` (当前浮盈 `{pnl_pct:+.2f}%`)
+- **触发时间**: {get_beijing_time_str(eval_ts)}
+
+---
+> 📈 **加仓执行要点**:
+> 1. 建议按金字塔递减轻仓（如 `0.3x ~ 0.5x` 底仓）执行{add_action}，避免把均价抬到末段高位；
+> 2. 本次为盘中触线实时提醒：若当前 `15m` 最终收回到防守趋势线内，加仓与底仓一并按 `15m` 破线硬止损执行！
+
+👉 **[查看 15m 图表]({tv_15m_link})** | **[查看 1h 图表]({tv_1h_link})**
+"""
+        event = {
+            "symbol": sym,
+            "side": side,
+            "curr_price": curr_price,
+            "live_ema10": round(live_ema10, 8),
+            "live_ema5": round(live_ema5, 8),
+            "dist_pct": round(dist_raw_pct, 3),
+            "pnl_pct": round(pnl_pct, 2),
+            "bucket_15m": bucket_15m,
+            "pullback_count": add_count_next,
+        }
+        pending_alerts.append(((sym, side), title, desp, event))
+
+    notified_keys: set[tuple[str, str]] = set()
+    alerted: list[dict[str, Any]] = []
+    for pos_key, title, desp, event in pending_alerts:
+        if notifier.send_alert(title, desp):
+            notified_keys.add(pos_key)
+            alerted.append(event)
+            logger.info(
+                f"⚡ {event['symbol']} [{event['side']}] 盘中触及 15m EMA10 (${format_alert_price(event['live_ema10'])}) "
+                f"顺势加仓提醒已发送 (第 {event['pullback_count']} 次)！"
+            )
+
+    if notified_keys:
+        with pos_store.transaction():
+            dirty = False
+            for p in pos_store.get_open_positions():
+                p_key = (normalize_futures_symbol(p["symbol"]), normalize_position_side(p.get("side")))
+                if p_key in notified_keys:
+                    p["ema10_pullback_last_bucket"] = bucket_15m
+                    p["ema10_pullback_count"] = int(p.get("ema10_pullback_count") or 0) + 1
+                    dirty = True
+            if dirty:
+                pos_store.save()
+
+    return alerted

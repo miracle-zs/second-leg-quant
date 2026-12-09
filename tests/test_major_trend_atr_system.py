@@ -1001,6 +1001,111 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(warns_dup, [])
         mock_send.assert_not_called()
 
+    def test_position_15m_ema10_pullback_long_short_cooldown_and_guards(self) -> None:
+        base_ts = 1_796_544_000.0
+        bucket_15m = int(base_ts // 900) * 900
+        pos_store = tad.PositionStore(self.db_path)
+        pos_store.add_position("BTCUSDT", 48200.0, amount=0.2, side="LONG")
+        pos_store.add_position("ETHUSDT", 1500.0, amount=2.0, side="SHORT")
+
+        bull_bars = _make_ohlc_bars(
+            [47000.0 + i * 40.0 for i in range(30)],
+            start_ts=bucket_15m - 30 * 900,
+            step_sec=900,
+        )
+        bear_bars = _make_ohlc_bars(
+            [1620.0 - i * 4.0 for i in range(30)],
+            start_ts=bucket_15m - 30 * 900,
+            step_sec=900,
+        )
+        _, btc_ema5, btc_ema10, _ = ssp.evaluate_timeframe_trend(bull_bars, fast=5, slow=10)
+        _, eth_ema5, eth_ema10, _ = ssp.evaluate_timeframe_trend(bear_bars, fast=5, slow=10)
+        assert btc_ema5 is not None and btc_ema10 is not None
+        assert eth_ema5 is not None and eth_ema10 is not None
+
+        def _fetch(sym: str, iv: str, lim: int):
+            self.assertEqual(iv, "15m")
+            return bull_bars if sym == "BTCUSDT" else bear_bars
+
+        tf_cache: dict[tuple[str, str], dict] = {}
+
+        # 1. Above EMA10 for LONG / below EMA10 for SHORT -> no pullback alert yet
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res_away = arc.check_position_15m_ema10_pullback(
+                self.notifier,
+                pos_store,
+                now_ts=base_ts + 30.0,
+                tf_trend_cache=tf_cache,
+                price_cache={"BTCUSDT": btc_ema10 * 1.015, "ETHUSDT": eth_ema10 * 0.985},
+                candle_fetcher=_fetch,
+            )
+        self.assertEqual(res_away, [])
+        mock_send.assert_not_called()
+
+        # 2. Intrabar touch into live EMA10 -> BOTH LONG and SHORT trigger immediately using cached 15m base
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res_hit = arc.check_position_15m_ema10_pullback(
+                self.notifier,
+                pos_store,
+                now_ts=base_ts + 40.0,
+                tf_trend_cache=tf_cache,
+                price_cache={"BTCUSDT": btc_ema10, "ETHUSDT": eth_ema10},
+                candle_fetcher=lambda *_args: self.fail("Expected tf_trend_cache hit inside same 15m bucket"),
+            )
+        self.assertEqual(len(res_hit), 2)
+        by_sym = {ev["symbol"]: ev for ev in res_hit}
+        self.assertEqual(by_sym["BTCUSDT"]["side"], "LONG")
+        self.assertEqual(by_sym["BTCUSDT"]["pullback_count"], 1)
+        self.assertEqual(by_sym["ETHUSDT"]["side"], "SHORT")
+        self.assertEqual(by_sym["ETHUSDT"]["pullback_count"], 1)
+        self.assertTrue(all("15m 触及 EMA10 加仓" in call[0][0] for call in mock_send.call_args_list))
+
+        # 3. Same bucket or < 30m next bucket -> cooldown suppresses duplicate alerts
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res_cool = arc.check_position_15m_ema10_pullback(
+                self.notifier,
+                pos_store,
+                now_ts=base_ts + 930.0,
+                tf_trend_cache=tf_cache,
+                price_cache={"BTCUSDT": btc_ema10, "ETHUSDT": eth_ema10},
+                candle_fetcher=_fetch,
+            )
+        self.assertEqual(res_cool, [])
+        mock_send.assert_not_called()
+
+        # 4. After >= 30m: overshoot (> 1% past EMA10) is ignored; exact re-touch fires 2nd alert when eligible
+        overshoot_ts = base_ts + 1830.0
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res_deep = arc.check_position_15m_ema10_pullback(
+                self.notifier,
+                pos_store,
+                now_ts=overshoot_ts,
+                tf_trend_cache={},
+                price_cache={"BTCUSDT": btc_ema10 * 0.985, "ETHUSDT": eth_ema10 * 1.015},
+                candle_fetcher=_fetch,
+            )
+        self.assertEqual(res_deep, [])
+        mock_send.assert_not_called()
+
+        # Mark BTCUSDT as stop_loss_notified -> only ETHUSDT SHORT fires 2nd pullback alert
+        with pos_store.transaction():
+            for p in pos_store.get_open_positions():
+                if p["symbol"] == "BTCUSDT":
+                    p["stop_loss_notified"] = True
+            pos_store.save()
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res_second = arc.check_position_15m_ema10_pullback(
+                self.notifier,
+                pos_store,
+                now_ts=overshoot_ts,
+                tf_trend_cache={},
+                price_cache={"BTCUSDT": btc_ema10, "ETHUSDT": eth_ema10},
+                candle_fetcher=_fetch,
+            )
+        self.assertEqual(len(res_second), 1)
+        self.assertEqual(res_second[0]["symbol"], "ETHUSDT")
+        self.assertEqual(res_second[0]["pullback_count"], 2)
+
 
 class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
     def test_drawdown_never_exceeds_100pct_after_deposit_and_loss(self) -> None:
@@ -1231,6 +1336,7 @@ class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
         self.assertIn("做多 ②", playbook_html)
         self.assertIn("做空 ②", playbook_html)
         self.assertIn("怎么风控", playbook_html)
+        self.assertIn("EMA10", playbook_html)
         self.assertNotIn("ADX", playbook_html, "Obsolete ADX filter copy must be removed from playbook")
 
         node_script = r"""

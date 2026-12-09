@@ -48,6 +48,7 @@ from alert_risk_checks import (  # noqa: E402
     check_feature_3_15m_reentry_warning,
     check_feature_3_stop_loss,
     check_feature_4_trailing_stops,
+    check_position_15m_ema10_pullback,
     check_position_trend_misalignment,
 )
 from binance_client import (  # noqa: E402
@@ -543,8 +544,24 @@ def run_evaluation_cycle(
         tf_trend_cache=tf_trend_cache,
         status=f3_status,
     )
+    open_for_live = pos_store.get_open_positions()
+    live_prices: dict[str, float] = {}
+    if open_for_live:
+        try:
+            live_prices = fetch_ticker_prices([clean_symbol(p["symbol"]) for p in open_for_live])
+        except BinanceAPIError as e:
+            logger.warning(f"批量获取持仓实时行情失败: {e}")
+
     ts_events = check_feature_4_trailing_stops(
-        notifier, pos_store, atr_cfg=atr_cfg
+        notifier, pos_store, atr_cfg=atr_cfg, price_cache=live_prices
+    )
+    ema10_pullback_alerts = check_position_15m_ema10_pullback(
+        notifier,
+        pos_store,
+        layout_id,
+        now_ts=now_ts,
+        tf_trend_cache=tf_trend_cache,
+        price_cache=live_prices,
     )
 
     result = {
@@ -556,6 +573,7 @@ def run_evaluation_cycle(
         "feature_2_had_error": bool(f2_status.get("had_error")),
         "position_15m_trend_warnings": len(trend_15m_warns),
         "position_15m_reentry_warnings": len(reentry_15m_warns),
+        "position_15m_ema10_pullback_alerts": len(ema10_pullback_alerts),
         "position_1h_trend_alerts": len(trend_1h_alerts),
         "feature_3_stop_loss_signals": len(sl_alerts),
         "feature_3_had_error": bool(f3_status.get("had_error")),
@@ -568,7 +586,7 @@ def run_evaluation_cycle(
     }
     logger.info(
         f"✓ 评测完成: 五周期共振={len(res_alerts)}, 15m多空突破={len(bo_alerts)}, "
-        f"15m风控(非同向={len(trend_15m_warns)}/破线硬止损={len(reentry_15m_warns)}), "
+        f"15m风控(非同向={len(trend_15m_warns)}/破线硬止损={len(reentry_15m_warns)}/EMA10加仓={len(ema10_pullback_alerts)}), "
         f"1h离场(非同向={len(trend_1h_alerts)}/破线={len(sl_alerts)}), "
         f"ATR保本={len(ts_events)}, 币安同步={result['binance_synced']}"
     )
@@ -875,14 +893,31 @@ class TradeAlertDaemon:
                 elif not db_unchanged:
                     self._ro_data_version = observed_ro_ver
 
-            has_open_positions = (
-                bool(self.pos_store.get_open_positions()) if f3_mutated else bool(open_positions)
+            current_open_positions = (
+                self.pos_store.get_open_positions() if f3_mutated else open_positions
             )
-            if has_open_positions:
+            if current_open_positions:
+                live_prices: dict[str, float] = {}
+                try:
+                    live_prices = fetch_ticker_prices(
+                        [clean_symbol(p["symbol"]) for p in current_open_positions]
+                    )
+                except BinanceAPIError as e:
+                    logger.warning(f"10s 实时持仓行情获取失败: {e}")
+
                 check_feature_4_trailing_stops(
                     self.notifier,
                     self.pos_store,
                     atr_cfg=atr_cfg,
+                    price_cache=live_prices,
+                )
+                check_position_15m_ema10_pullback(
+                    self.notifier,
+                    self.pos_store,
+                    layout_id,
+                    now_ts=now_ts,
+                    tf_trend_cache=self._tf_trend_cache,
+                    price_cache=live_prices,
                 )
         finally:
             if ephemeral_ro_conn is not None:
