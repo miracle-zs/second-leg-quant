@@ -65,7 +65,7 @@
         <div class="bg-[#151c27] p-4 space-y-1.5">
           <h2 class="text-sm font-bold text-[#38d99f]">对称风控 + ATR 保本</h2>
           <p class="text-xs leading-relaxed text-[#f1f5f9] max-w-[60ch]">
-            15m 非同向或收回线内发黄色警戒；1h 非同向或破防守线发红色强离场；每 10s 按建仓 1h ATR(14)% 自动巡检移动保本。
+            15m 收回线内发红色硬止损，15m 非同向发黄色警戒；1h 非同向或破防守线作大周期双保险；每 10s 按建仓 1h ATR(14)% 自动巡检移动保本。
           </p>
         </div>
       </section>
@@ -223,7 +223,7 @@
       <section aria-label="多空对称风控图解" class="space-y-2.5">
         <div class="flex items-center justify-between gap-2">
           <h2 class="text-xs font-semibold text-[#f1f5f9]">② 怎么风控（以开仓价为基准，多空完全对称）</h2>
-          <span class="text-[11px] font-mono text-[#8ab8ff]">15m 警戒 · 1h 强离场 · 10s ATR 保本</span>
+          <span class="text-[11px] font-mono text-[#8ab8ff]">15m 破线硬止损 · 1h 双保险 · 10s ATR 保本</span>
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
@@ -250,11 +250,11 @@
 
                 <!-- 15m warning (amber dashed, below entry) -->
                 <line x1="24" y1="150" x2="188" y2="138" stroke="#f0b429" stroke-width="1.5" stroke-dasharray="4 3"/>
-                <text x="24" y="164" fill="#f5c451" font-size="10" font-weight="600"><tspan class="font-mono">15m</tspan> 非同向 / 收回线内警戒</text>
+                <text x="24" y="164" fill="#f5c451" font-size="10" font-weight="600"><tspan class="font-mono">15m</tspan> 非同向警戒</text>
 
-                <!-- 1h hard exit (red solid, below 15m) -->
+                <!-- 15m / 1h hard exit (red solid) -->
                 <line x1="24" y1="184" x2="246" y2="168" stroke="#f25565" stroke-width="1.8"/>
-                <text x="24" y="199" fill="#f8717e" font-size="10.5" font-weight="600"><tspan class="font-mono">1h</tspan> 非同向 / 破防守线强离场</text>
+                <text x="24" y="199" fill="#f8717e" font-size="10.5" font-weight="600"><tspan class="font-mono">15m</tspan> 回线硬止损 / <tspan class="font-mono">1h</tspan> 双保险</text>
 
                 <!-- Price trajectory -->
                 <polyline points="36,118 92,106 144,112 214,36 292,22 352,58 426,28" fill="none" stroke="#22c58b" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
@@ -274,11 +274,11 @@
             <div class="bg-[#0b0e13] px-3 py-2">
               <svg viewBox="0 0 460 206" class="w-full h-auto block font-sans" role="img" aria-label="空单持仓风控图：上方15m警戒与1h强离场，下方3.0倍ATR激活与0.6倍ATR保本线">
                 <!-- 1h hard exit (red solid, top) -->
-                <text x="24" y="16" fill="#f8717e" font-size="10.5" font-weight="600"><tspan class="font-mono">1h</tspan> 非同向 / 破防守线强离场</text>
+                <text x="24" y="16" fill="#f8717e" font-size="10.5" font-weight="600"><tspan class="font-mono">15m</tspan> 回线硬止损 / <tspan class="font-mono">1h</tspan> 双保险</text>
                 <line x1="24" y1="24" x2="246" y2="40" stroke="#f25565" stroke-width="1.8"/>
 
                 <!-- 15m warning (amber dashed, above entry) -->
-                <text x="24" y="54" fill="#f5c451" font-size="10" font-weight="600"><tspan class="font-mono">15m</tspan> 非同向 / 收回线内警戒</text>
+                <text x="24" y="54" fill="#f5c451" font-size="10" font-weight="600"><tspan class="font-mono">15m</tspan> 非同向警戒</text>
                 <line x1="24" y1="60" x2="188" y2="72" stroke="#f0b429" stroke-width="1.5" stroke-dasharray="4 3"/>
 
                 <!-- Entry baseline -->
@@ -351,15 +351,15 @@
               <div class="step-spine pl-5 font-sans">
                 <span class="w-2.5 h-2.5 rounded-full bg-[#f25565] border-2 border-[#0b0e13] absolute left-0 top-1 z-10" aria-hidden="true"></span>
                 <div class="text-xs font-bold font-mono text-[#f8717e]">持仓风控 01</div>
-                <div class="text-[11px] text-[#7f91a8] mt-0.5 whitespace-nowrap"><span class="font-mono">15m</span> 警戒 / <span class="font-mono">1h</span> 强离场</div>
+                <div class="text-[11px] text-[#7f91a8] mt-0.5 whitespace-nowrap"><span class="font-mono">15m</span> 硬止损 / <span class="font-mono">1h</span> 双保险</div>
               </div>
               <div class="space-y-1">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <h3 class="text-sm font-semibold text-[#f1f5f9]">对称双级风控（非同向 + 收回线内）</h3>
-                  <span class="font-sans text-[11px] text-[#9fb0c5]">15m 提醒 · 1h 硬离场</span>
+                  <h3 class="text-sm font-semibold text-[#f1f5f9]">对称双级风控（15m 硬止损 + 1h 双保险）</h3>
+                  <span class="font-sans text-[11px] text-[#9fb0c5]">15m 对称离场 · 1h 兜底</span>
                 </div>
                 <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[66ch]">
-                  <strong>15m 收盘警戒</strong>：持仓周期 <code>15m</code> 破坏同向，或 <code>15m</code> 收盘重新收回趋势线内（假破位）即发黄色警戒；<strong>1h 整点强离场</strong>：<code>1h</code> 破坏同向发强烈离场警报，<code>1h</code> 收盘破防守线无条件硬止损。
+                  <strong>15m 硬止损与警戒</strong>：持仓周期 <code>15m</code> 收盘重新收回趋势线内（破位失败）直接发红色硬止损警报，<code>15m</code> 破坏同向发黄色警戒；<strong>1h 大周期双保险</strong>：<code>1h</code> 破坏同向或破防守线仍发红色强离场警报。
                 </p>
               </div>
             </li>

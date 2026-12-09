@@ -568,7 +568,7 @@ def run_evaluation_cycle(
     }
     logger.info(
         f"✓ 评测完成: 五周期共振={len(res_alerts)}, 15m多空突破={len(bo_alerts)}, "
-        f"15m警戒(非同向={len(trend_15m_warns)}/回线={len(reentry_15m_warns)}), "
+        f"15m风控(非同向={len(trend_15m_warns)}/破线硬止损={len(reentry_15m_warns)}), "
         f"1h离场(非同向={len(trend_1h_alerts)}/破线={len(sl_alerts)}), "
         f"ATR保本={len(ts_events)}, 币安同步={result['binance_synced']}"
     )
@@ -741,7 +741,7 @@ class TradeAlertDaemon:
                     self.last_evaluated_1m_bucket = bucket_1m
                 f1_checked_in_iteration = True
 
-            # --- 15m 收盘窗口：Feature 2 突破 + 持仓 15m 趋势非同向/假破位警戒 ---
+            # --- 15m 收盘窗口：Feature 2 突破 + 持仓 15m 非同向警戒 + 15m 破线硬止损 ---
             if seconds_into_15m >= 10 and self.last_evaluated_15m_bucket != bucket_15m:
                 if self._eval_15m_bucket != bucket_15m:
                     logger.info(f"⏰ 进入 15m 收盘确认窗口 ({get_beijing_time_str(now_ts)})，启动 15m 突破与持仓警戒扫描...")
@@ -905,8 +905,8 @@ class TradeAlertDaemon:
             f"× {atr_cfg['atr_lock_mult']} 锁利 [{atr_cfg['atr_lock_min_pct']}%~{atr_cfg['atr_lock_max_pct']}%]"
         )
         logger.info("   • 五周期共振信号 (4h/1h/15m/5m/1m, 不含 1d): 每 1m 收盘+6s 落库 (仅同标的同方向持仓推告警)")
-        logger.info("   • 15m 突破入场 + 持仓 15m 警戒 (非同向/假破位回线): mm:00/15/30/45+10s")
-        logger.info("   • 1h 强离场风控 (1h 破线硬止损 + 1h 非同向离场): 每小时整点 HH:00+10s")
+        logger.info("   • 15m 突破入场 + 持仓 15m 破线硬止损 / 15m 非同向警戒: mm:00/15/30/45+10s")
+        logger.info("   • 1h 大周期双保险风控 (1h 破线止损 + 1h 非同向离场): 每小时整点 HH:00+10s")
         logger.info("   • ATR 移动保本刷新周期: 每 10 秒")
         if self.binance_client.is_configured():
             logger.info("   • 币安实盘多空同步: 已开启 (LONG & SHORT 自动感知)")

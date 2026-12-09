@@ -990,7 +990,8 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
             warns_hit = arc.check_feature_3_15m_reentry_warning(self.notifier, pos_store, current_bucket=bucket_15m)
         self.assertEqual(len(warns_hit), 1)
         self.assertEqual(warns_hit[0]["trendline_id"], "DESC1")
-        self.assertIn("15m 假破位警戒", mock_send.call_args[0][0])
+        self.assertIn("15m 破线硬止损", mock_send.call_args[0][0])
+        self.assertIn("市价平空止损", mock_send.call_args[0][0])
 
         # 3. Same 15m candle re-run -> deduplicated!
         with patch.object(tve, "get_layout_drawings", return_value={"ZECUSDT": [desc_line, asc_below]}), patch.object(

@@ -1243,11 +1243,11 @@ def check_feature_3_15m_reentry_warning(
     current_bucket: Optional[int] = None,
 ) -> List[dict]:
     """
-    信号 B 对称持仓风控（15m 收盘重回趋势线内 · 假破位警戒）:
+    信号 B 对称持仓硬止损（15m 收盘重回趋势线内 · 破线硬止损警报）:
     在每个 15m 收盘后，对活跃持仓检验其绑定的防守线及 TV 15m 趋势线是否出现「严格穿越回线内」：
-    - LONG 多单: 上根 15m 收盘 >= 趋势线，本根 15m 收盘 < 趋势线 → 假突破警戒
-    - SHORT 空单: 上根 15m 收盘 <= 趋势线，本根 15m 收盘 > 趋势线 → 假跌破警戒
-    采用严格两根 K 线穿越校验，避免无关趋势线误报；1h 整点仍保留无条件硬止损。
+    - LONG 多单: 上根 15m 收盘 >= 趋势线，本根 15m 收盘 < 趋势线 → 🚨 15m 破线平多硬止损
+    - SHORT 空单: 上根 15m 收盘 <= 趋势线，本根 15m 收盘 > 趋势线 → 🚨 15m 破线平空硬止损
+    采用严格两根 K 线穿越校验，避免无关趋势线误报；1h 整点仍保留作为大周期双保险。
     """
     open_positions = [dict(p) for p in pos_store.get_open_positions()]
     if not open_positions:
@@ -1257,7 +1257,7 @@ def check_feature_3_15m_reentry_warning(
     try:
         drawings_map = tve.get_layout_drawings(layout_id, cache_ttl_sec=60.0)
     except (BinanceAPIError, tve.TradingViewError, TimeoutError, OSError) as e:
-        logger.warning(f"15m 假破位校验获取 TV 画线失败，仅校验已绑定趋势线: {e}")
+        logger.warning(f"15m 破线硬止损校验获取 TV 画线失败，仅校验已绑定趋势线: {e}")
         if status is not None:
             status["had_error"] = True
 
@@ -1269,7 +1269,7 @@ def check_feature_3_15m_reentry_warning(
         candle_cache=candle_cache,
         status=status,
         current_bucket=current_bucket,
-        error_label="15m 假破位校验 K线",
+        error_label="15m 破线止损校验 K线",
     )
 
     pending_warnings: list[tuple[tuple[str, str], str, str, str, dict[str, Any]]] = []
@@ -1337,13 +1337,15 @@ def check_feature_3_15m_reentry_warning(
                 crossed_back = prev_close >= line_prev and close_price < line_now
                 breach_pct = (line_now - close_price) / line_now * 100.0
                 pnl_pct = (close_price - entry_price) / entry_price * 100.0 if entry_price > 0 else 0.0
-                verb = "重新跌回趋势线下方（假突破警戒）"
+                verb = "重新跌回趋势线下方（假突破硬止损）"
+                close_cmd = "市价平多止损"
                 side_cn = "多单 (LONG)"
             else:
                 crossed_back = prev_close <= line_prev and close_price > line_now
                 breach_pct = (close_price - line_now) / line_now * 100.0
                 pnl_pct = (entry_price - close_price) / entry_price * 100.0 if entry_price > 0 else 0.0
-                verb = "重新站回趋势线上方（假跌破警戒）"
+                verb = "重新站回趋势线上方（假跌破硬止损）"
+                close_cmd = "市价平空止损"
                 side_cn = "空单 (SHORT)"
 
             if not crossed_back:
@@ -1353,11 +1355,11 @@ def check_feature_3_15m_reentry_warning(
             close_time_str = get_beijing_time_str(float(close_t))
             tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
             tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
-            title = f"⚠️ 【15m 假破位警戒】{sym} [{side}] 收盘重回 {iv_label} 趋势线内"
-            desp = f"""### ⚠️ 【15m 收盘重回趋势线内】假破位警戒！
+            title = f"🚨 【15m 破线硬止损】{sym} [{side}] 15m 收盘重回 {iv_label} 趋势线内，请立即{close_cmd}！"
+            desp = f"""### 🚨 【15m 收盘重回趋势线内】破线硬止损离场警报！
 
 - **持仓标的**: `{sym}` · **{side_cn}**
-- **异常判定**: 15m 实体{verb}
+- **触发判定**: 15m 实体{verb}
 - **开仓均价**: `${format_alert_price(entry_price)}`
 - **15m 收盘价**: `${format_alert_price(close_price)}`
 - **趋势线基准**: `${format_alert_price(line_now)}` (`{iv_label} · TL#{lid}`)
@@ -1366,8 +1368,8 @@ def check_feature_3_15m_reentry_warning(
 - **收盘时间**: {close_time_str}
 
 ---
-> 🛡️ **风控指引**:
-> 价格在 15m 级别已重新回到原趋势线内，突破/跌破开仓逻辑短期失效！建议立即关注是否减仓或主动止损；若至 **1h 整点收盘**仍未收复，系统将触发最高级别无条件硬止损警报。
+> 🚨 **15m 硬止损铁律指引**:
+> 价格在 **15m 收盘** 已重新回到原趋势线内，破位入场逻辑失效！请立即执行**{close_cmd}**，切勿拖延死扛（1h 整点仍保留作为大周期双保险）。
 
 👉 **[查看 15m 图表]({tv_15m_link})** | **[查看 1h 防守线]({tv_1h_link})**
 """
@@ -1381,7 +1383,7 @@ def check_feature_3_15m_reentry_warning(
                 "pnl_pct": round(pnl_pct, 2),
             }
             pending_warnings.append(((sym, side), event_key, title, desp, event))
-            break  # At most one 15m re-entry warning per position per 15m bar
+            break  # At most one 15m stop-loss alert per position per 15m bar
 
     sent_keys: list[tuple[tuple[str, str], str]] = []
     alerted: list[dict[str, Any]] = []
@@ -1390,7 +1392,7 @@ def check_feature_3_15m_reentry_warning(
             sent_keys.append((pos_key, event_key))
             alerted.append(event)
             logger.warning(
-                f"⚠️ 持仓 {event['symbol']} [{event['side']}] 15m 收盘重回趋势线内 (TL#{event['trendline_id']}) 假破位警戒已发送！"
+                f"🚨 持仓 {event['symbol']} [{event['side']}] 15m 收盘重回趋势线内 (TL#{event['trendline_id']}) 硬止损警报已发送！"
             )
         elif status is not None:
             status["had_error"] = True
