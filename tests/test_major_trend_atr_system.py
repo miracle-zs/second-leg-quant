@@ -253,6 +253,71 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(short_res["direction"], "SHORT")
         self.assertGreater(short_res["pct"], 0.0)
 
+        # Feature 2 deduplicates within the same 15m candle AND allows re-triggering if price
+        # recovers back inside the same trendline and later breaks out cleanly a second time.
+        state_store = tad.ResonanceStateStore(self.db_path)
+        t0 = ((now_t // 900) + 1) * 900
+        asc_rebreak = {
+            "id": "L_REBREAK",
+            "interval": "15",
+            "p1": 3000.0,
+            "t1": t0 - 7200,
+            "p2": 3100.0,
+            "t2": t0 - 3600,
+            "server_update_time": t0 - 600,
+        }
+        s0_prev = tve.calculate_log_resistance(3000.0, t0 - 7200, 3100.0, t0 - 3600, t0 - 900)
+        s0_now = tve.calculate_log_resistance(3000.0, t0 - 7200, 3100.0, t0 - 3600, t0)
+        c_break1 = {
+            "open_time": t0,
+            "close_time": t0 + 899,
+            "close": s0_now * 0.992,
+            "candle_time": "2026-12-09 10:15",
+            "prev_candle": {"open_time": t0 - 900, "close_time": t0 - 1, "close": s0_prev * 1.004},
+        }
+        with patch.object(tve, "get_layout_drawings", return_value={"ETHUSDT": [asc_rebreak]}), patch.object(
+            arc, "get_closed_15m_candle", return_value=c_break1
+        ), patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            bo1 = arc.check_feature_2_breakout(self.notifier, state_store, watchlist=["ETHUSDT"], current_bucket=t0 + 900)
+            bo1_dup = arc.check_feature_2_breakout(self.notifier, state_store, watchlist=["ETHUSDT"], current_bucket=t0 + 900)
+        self.assertEqual(len(bo1), 1)
+        self.assertEqual(bo1_dup, [])
+        self.assertEqual(mock_send.call_count, 1)
+
+        # Next candle t0+900 stays below line -> strict crossover fails (0 alerts).
+        s1_now = tve.calculate_log_resistance(3000.0, t0 - 7200, 3100.0, t0 - 3600, t0 + 900)
+        c_cont = {
+            "open_time": t0 + 900,
+            "close_time": t0 + 1799,
+            "close": s1_now * 0.985,
+            "candle_time": "2026-12-09 10:30",
+            "prev_candle": {"open_time": t0, "close_time": t0 + 899, "close": s0_now * 0.992},
+        }
+        with patch.object(tve, "get_layout_drawings", return_value={"ETHUSDT": [asc_rebreak]}), patch.object(
+            arc, "get_closed_15m_candle", return_value=c_cont
+        ), patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            bo_cont = arc.check_feature_2_breakout(self.notifier, state_store, watchlist=["ETHUSDT"], current_bucket=t0 + 1800)
+        self.assertEqual(bo_cont, [])
+        mock_send.assert_not_called()
+
+        # Price recovers back above line on t0+1800, then breaks down AGAIN on t0+2700 -> fires on same line ID!
+        s2_prev = tve.calculate_log_resistance(3000.0, t0 - 7200, 3100.0, t0 - 3600, t0 + 1800)
+        s3_now = tve.calculate_log_resistance(3000.0, t0 - 7200, 3100.0, t0 - 3600, t0 + 2700)
+        c_break2 = {
+            "open_time": t0 + 2700,
+            "close_time": t0 + 3599,
+            "close": s3_now * 0.993,
+            "candle_time": "2026-12-09 11:00",
+            "prev_candle": {"open_time": t0 + 1800, "close_time": t0 + 2699, "close": s2_prev * 1.005},
+        }
+        with patch.object(tve, "get_layout_drawings", return_value={"ETHUSDT": [asc_rebreak]}), patch.object(
+            arc, "get_closed_15m_candle", return_value=c_break2
+        ), patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            bo2 = arc.check_feature_2_breakout(self.notifier, state_store, watchlist=["ETHUSDT"], current_bucket=t0 + 3600)
+        self.assertEqual(len(bo2), 1)
+        self.assertEqual(bo2[0]["trendline_id"], "L_REBREAK")
+        self.assertEqual(mock_send.call_count, 1)
+
     def test_1h_trendline_priority_over_15m_fallback_and_short_stop_loss(self) -> None:
         now_t = 1_795_500_000
         line_15m = {"id": "L15", "interval": "15", "p1": 3000.0, "t1": now_t - 7200, "p2": 3100.0, "t2": now_t - 3600, "server_update_time": now_t - 60}

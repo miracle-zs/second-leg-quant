@@ -904,7 +904,7 @@ def check_feature_2_breakout(
             if not line_id:
                 logger.warning(f"跳过 {sym} 缺失 id 的趋势线: {line!r}")
                 continue
-            trendline_key = f"{sym}_{line_id}"
+            trendline_key = f"{sym}_{line_id}:{c_ts}"
 
             if trendline_key in pending_keys_set or trendline_key in notified_keys:
                 continue
