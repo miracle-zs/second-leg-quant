@@ -377,14 +377,6 @@ def check_feature_1_resonance(
             logger.info(f"📊 五周期共振已记录 (无同向持仓，静音不推告警): {sym} [{curr_state}] @ {price_str}")
             continue
 
-        tf_lines = []
-        for iv, _step in _FIVE_TF_RESONANCE_SPECS:
-            tf_entry = tf_results[iv]
-            sp = tf_entry["spread_pct"]
-            sp_str = f"{sp:+.2f}%" if sp is not None else "--"
-            tf_lines.append(f"`{iv}: {tf_entry['direction']} ({sp_str})`")
-        tf_summary = " / ".join(tf_lines)
-
         snap = snapshot_by_sym.get(sym, {})
         atr_pct = _parse_optional_finite_float(snap.get("atr_1h_pct"))
         act_pct = _parse_optional_finite_float(snap.get("atr_activation_pct"))
@@ -392,38 +384,23 @@ def check_feature_1_resonance(
         atr_line = ""
         if atr_pct is not None:
             be_part = (
-                f"（保本预估: 浮盈 +{act_pct:.2f}% 启动 → 锁 +{lock_pct:.2f}%）"
+                f" (+{act_pct:.2f}% → +{lock_pct:.2f}%)"
                 if (act_pct is not None and lock_pct is not None)
                 else ""
             )
-            atr_line = f"\n- **1h ATR(14) 波动**: `{atr_pct:.2f}%`{be_part}"
+            atr_line = f"\n- **1h ATR**: `{atr_pct:.2f}%`{be_part}"
 
-        if is_long:
-            title = f"🔥 五周期多头共振开多信号: {sym} (4h/1h/15m/5m/1m 全多)"
-            heading = "🔥 【五周期多头共振确认】同向持仓顺势信号！"
-            side_desc = "LONG (做多)"
-            guidance = "4h / 1h / 15m / 5m / 1m 五周期 EMA(5/10) 全部收盘多头共振！当前持有同向多单，可结合 1h 上升防守线与 ATR 动态保本继续持有或顺势加仓。"
-        else:
-            title = f"🔥 五周期空头共振开空信号: {sym} (4h/1h/15m/5m/1m 全空)"
-            heading = "🔥 【五周期空头共振确认】同向持仓顺势信号！"
-            side_desc = "SHORT (做空)"
-            guidance = "4h / 1h / 15m / 5m / 1m 五周期 EMA(5/10) 全部收盘空头共振！当前持有同向空单，可结合 1h 下降防守线与 ATR 动态保本继续持有或顺势加仓。"
+        tf_short = " · ".join(
+            f"`{iv}` {'↑' if tf_results[iv]['direction'] == 'BULL' else '↓'}"
+            for iv, _ in _FIVE_TF_RESONANCE_SPECS
+        )
+        dir_label = "多头" if is_long else "空头"
+        title = f"🔥 五周期{dir_label}共振 {sym} @ {price_str}"
 
-        desp = f"""### {heading}
+        desp = f"""- **状态**: `{curr_state}` (`{prev_state} → {curr_state}`) · `{price_str}` ({close_1m_time})
+- **周期**: {tf_short}{atr_line}
 
-- **交易标的**: `BINANCE:{sym}.P`
-- **信号方向**: `{side_desc}`
-- **触发条件**: `4h / 1h / 15m / 5m / 1m 五周期 EMA(5/10) 收盘同向共振 (不含 1d)`
-- **状态跃迁**: `{prev_state}` → `{curr_state}`
-- **最新 1m 收盘价**: `{price_str}` (`{close_1m_time}`)
-- **五周期结构**: {tf_summary}{atr_line}
-- **触发时间**: {now_str}
-
----
-> 🎯 **操作指引**:
-> {guidance}
-
-👉 **[打开 TradingView 15m 图表]({tv_15m_link})** | **[打开 1h 防守线图表]({tv_1h_link})**
+[15m 图表]({tv_15m_link}) · [1h 图表]({tv_1h_link})
 """
         if notifier.send_alert(title, desp):
             recorded_items.append((sym, curr_state, now_str, tv_15m_link, event))
@@ -645,44 +622,15 @@ def _send_breakout_notification(
         candle_time_str = get_beijing_time_str(float(ts_val))
 
     if dir_norm == "SHORT":
-        title = f"🔻 跌破开空信号: {sym} 15m 跌破上升趋势线 (-{abs(pct):.2f}%)"
-        desp = f"""### 🔻 【15m 实体跌破确认】做空入场信号！
-
-- **交易标的**: `BINANCE:{sym}.P`
-- **信号方向**: `SHORT (做空)`
-- **K线周期**: 15m (已确定收盘)
-- **收盘时间**: {candle_time_str}
-- **最新收盘价**: `${format_alert_price(close_price)}`
-- **对数支撑线**: `${format_alert_price(res_price)}`
-- **跌破幅度**: `-{abs(pct):.2f}%`
-
----
-> 🎯 **实战交易指令**:
-> 1. **顺势开空**: 按纪律执行 15m 跌破追空入场。
-> 2. **1h 破线风控**: 开仓后切换至 **1h 图表**绘制下降防守线（未补画前系统自动沿用该 15m 线并按 **1h 收盘上穿**校验止损）。
-> 3. **ATR 动态保本**: 系统在同步到空单后自动按开仓 1h ATR(14) 锁定动态保本激活位与锁利位。
-
-👉 **[查看 TradingView 15m 图表]({tv_link})** | **[前往 1h 画防守线]({tv_1h_link})**
-"""
+        emoji, action_label, line_label, signed_pct = "🔻", "跌破开空", "上升线", f"-{abs(pct):.2f}%"
     else:
-        title = f"🚀 突破开多信号: {sym} 15m 突破下降趋势线 (+{abs(pct):.2f}%)"
-        desp = f"""### 🚀 【15m 实体突破确认】做多入场信号！
+        emoji, action_label, line_label, signed_pct = "🚀", "突破开多", "下降线", f"+{abs(pct):.2f}%"
 
-- **交易标的**: `BINANCE:{sym}.P`
-- **信号方向**: `LONG (做多)`
-- **K线周期**: 15m (已确定收盘)
-- **收盘时间**: {candle_time_str}
-- **最新收盘价**: `${format_alert_price(close_price)}`
-- **对数阻力线**: `${format_alert_price(res_price)}`
-- **突破幅度**: `+{abs(pct):.2f}%`
+    title = f"{emoji} 15m {action_label} {sym} @ ${format_alert_price(close_price)} ({signed_pct})"
+    desp = f"""- **15m 收盘 / {line_label}**: `${format_alert_price(close_price)}` / `${format_alert_price(res_price)}` (`{signed_pct}`)
+- **时间**: {candle_time_str}
 
----
-> 🎯 **实战交易指令**:
-> 1. **顺势开多**: 按纪律执行 15m 突破追多入场。
-> 2. **1h 破线风控**: 开仓后切换至 **1h 图表**绘制上升防守线（未补画前系统自动沿用该 15m 线并按 **1h 收盘跌破**校验止损）。
-> 3. **ATR 动态保本**: 系统在同步到多单后自动按开仓 1h ATR(14) 锁定动态保本激活位与锁利位。
-
-👉 **[查看 TradingView 15m 图表]({tv_link})** | **[前往 1h 画防守线]({tv_1h_link})**
+[15m 图表]({tv_link}) · [1h 图表]({tv_1h_link})
 """
     return notifier.send_alert(title, desp)
 
@@ -1131,7 +1079,7 @@ def check_position_trend_misalignment(
 
     recovered_keys: set[tuple[str, str]] = set()
     pending_alerts: list[tuple[tuple[str, str], str, str, dict[str, Any]]] = []
-    dir_cn_map = {"BULL": "多头 (BULL)", "BEAR": "空头 (BEAR)", "NEUTRAL": "震荡中性 (NEUTRAL)"}
+    dir_cn_map = {"BULL": "多头", "BEAR": "空头", "NEUTRAL": "震荡中性"}
 
     for pos in open_positions:
         sym = normalize_futures_symbol(pos["symbol"])
@@ -1162,39 +1110,17 @@ def check_position_trend_misalignment(
         close_time_str = get_beijing_time_str(float(tf_info["close_time"]))
         tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
         tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
-        side_cn = "多单 (LONG)" if side == "LONG" else "空单 (SHORT)"
-        dir_cn = dir_cn_map.get(actual_dir, actual_dir)
-
+        dir_short = dir_cn_map.get(actual_dir, actual_dir)
         if interval == "15m":
-            title = f"⚠️ 【15m 趋势非同向提醒】{sym} [{side}] 15m 转为{dir_cn.split()[0]}"
-            heading = "⚠️ 【15m 趋势破坏同向】短线转弱警戒！"
-            guidance = (
-                f"当前持仓为 **{side_cn}**，但 15m 收盘 EMA(5/10) 已不再顺势（转为 `{dir_cn}`）。"
-                "建议留意主动减仓或收紧保护，并重点盯紧 1h 走势与防守线。"
-            )
+            title = f"⚠️ 【15m 趋势非同向提醒】{sym} [{side}] 转为{dir_short}"
         else:
-            title = f"🚨 【1h 趋势非同向离场警报】{sym} [{side}] 1h 转为{dir_cn.split()[0]}"
-            heading = "🚨 【1h 趋势结构破坏】强烈离场警报！"
-            guidance = (
-                f"当前持仓为 **{side_cn}**，1h 核心周期 EMA(5/10) 已破坏同向（转为 `{dir_cn}`）。"
-                "五周期共振核心依据已失效，建议果断止损或止盈离场，切勿硬扛！"
-            )
+            title = f"🚨 【1h 趋势非同向离场警报】{sym} [{side}] 转为{dir_short}"
 
-        desp = f"""### {heading}
+        desp = f"""- **状态**: `{interval}` → `{actual_dir}` (`{sp_str}`)
+- **收盘 / 均价**: `${format_alert_price(close_price)}` / `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`)
+- **时间**: {close_time_str}
 
-- **持仓标的**: `{sym}` · **{side_cn}**
-- **异常周期**: `{interval}` (已确认收盘)
-- **当前趋势**: `{dir_cn}` (EMA5/EMA10 偏离 `{sp_str}`)
-- **开仓均价**: `${format_alert_price(entry_price)}`
-- **{interval} 收盘价**: `${format_alert_price(close_price)}`
-- **持仓盈亏**: `{pnl_pct:+.2f}%`
-- **收盘时间**: {close_time_str}
-
----
-> 🛡️ **风控指引**:
-> {guidance}
-
-👉 **[查看 15m 图表]({tv_15m_link})** | **[查看 1h 图表]({tv_1h_link})**
+[15m 图表]({tv_15m_link}) · [1h 图表]({tv_1h_link})
 """
         event = {
             "symbol": sym,
@@ -1341,16 +1267,12 @@ def check_feature_3_15m_reentry_warning(
                 crossed_back = prev_close >= line_prev and close_price < line_now
                 breach_pct = (line_now - close_price) / line_now * 100.0
                 pnl_pct = (close_price - entry_price) / entry_price * 100.0 if entry_price > 0 else 0.0
-                verb = "重新跌回趋势线下方（假突破硬止损）"
                 close_cmd = "市价平多止损"
-                side_cn = "多单 (LONG)"
             else:
                 crossed_back = prev_close <= line_prev and close_price > line_now
                 breach_pct = (close_price - line_now) / line_now * 100.0
                 pnl_pct = (entry_price - close_price) / entry_price * 100.0 if entry_price > 0 else 0.0
-                verb = "重新站回趋势线上方（假跌破硬止损）"
                 close_cmd = "市价平空止损"
-                side_cn = "空单 (SHORT)"
 
             if not crossed_back:
                 continue
@@ -1359,23 +1281,12 @@ def check_feature_3_15m_reentry_warning(
             close_time_str = get_beijing_time_str(float(close_t))
             tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
             tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
-            title = f"🚨 【15m 破线硬止损】{sym} [{side}] 15m 收盘重回 {iv_label} 趋势线内，请立即{close_cmd}！"
-            desp = f"""### 🚨 【15m 收盘重回趋势线内】破线硬止损离场警报！
+            title = f"🚨 【15m 破线硬止损】{sym} [{side}] 收回 {iv_label} 线内，{close_cmd}"
+            desp = f"""- **15m 收盘 / 线位**: `${format_alert_price(close_price)}` / `${format_alert_price(line_now)}` (`{iv_label}` · `{breach_pct:.2f}%`)
+- **均价 / 盈亏**: `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`)
+- **时间**: {close_time_str}
 
-- **持仓标的**: `{sym}` · **{side_cn}**
-- **触发判定**: 15m 实体{verb}
-- **开仓均价**: `${format_alert_price(entry_price)}`
-- **15m 收盘价**: `${format_alert_price(close_price)}`
-- **趋势线基准**: `${format_alert_price(line_now)}` (`{iv_label} · TL#{lid}`)
-- **收回幅度**: `{breach_pct:.2f}%`
-- **持仓盈亏**: `{pnl_pct:+.2f}%`
-- **收盘时间**: {close_time_str}
-
----
-> 🚨 **15m 硬止损铁律指引**:
-> 价格在 **15m 收盘** 已重新回到原趋势线内，破位入场逻辑失效！请立即执行**{close_cmd}**，切勿拖延死扛（1h 整点仍保留作为大周期双保险）。
-
-👉 **[查看 15m 图表]({tv_15m_link})** | **[查看 1h 防守线]({tv_1h_link})**
+[15m 图表]({tv_15m_link}) · [1h 图表]({tv_1h_link})
 """
             event = {
                 "symbol": sym,
@@ -1538,7 +1449,6 @@ def check_feature_3_stop_loss(
             pnl_pct = (close_price - entry_price) / entry_price * 100.0 if entry_price > 0 else 0.0
             action_verb = "跌破趋势线"
             close_cmd = "市价平多止损"
-            side_cn = "多单 (LONG)"
         else:
             if close_price <= line_price:
                 continue
@@ -1546,7 +1456,6 @@ def check_feature_3_stop_loss(
             pnl_pct = (entry_price - close_price) / entry_price * 100.0 if entry_price > 0 else 0.0
             action_verb = "上穿趋势线"
             close_cmd = "市价平空止损"
-            side_cn = "空单 (SHORT)"
 
         if entry_price <= 0:
             logger.error(f"持仓 {sym} [{side}] entry_price={entry_price} 非法，跳过破线止损计算")
@@ -1556,23 +1465,12 @@ def check_feature_3_stop_loss(
         line_source_desc = "1h 趋势防守线" if line_iv_label == "1h" else f"回退 {line_iv_label} 入场趋势线"
         tv_link = build_tv_chart_link(layout_id, sym_clean, interval="60")
 
-        title = f"🚨 【1h 破线止损】{sym} [{side}] 1h 收盘{action_verb}，请立即{close_cmd}！"
-        desp = f"""### 🚨 【1h 破线无条件止损】纪律执行警报！
+        title = f"🚨 【1h 破线止损】{sym} [{side}] {action_verb}，{close_cmd}"
+        desp = f"""- **1h 收盘 / 线位**: `${format_alert_price(close_price)}` / `${format_alert_price(line_price)}` (`{breach_pct:.2f}%` · {line_source_desc})
+- **均价 / 盈亏**: `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%` · 数量 `{amount_val}`)
+- **时间**: {get_beijing_time_str(close_time)}
 
-- **持仓标的**: `{sym}` · `{side_cn}`
-- **开仓均价**: `${format_alert_price(entry_price)}`
-- **1h 收盘价**: `${format_alert_price(close_price)}`
-- **趋势线基准**: `${format_alert_price(line_price)}` ({line_source_desc})
-- **破线幅度**: `{breach_pct:.2f}%`
-- **持仓盈亏**: `{pnl_pct:+.2f}%`
-- **持仓数量**: `{amount_val}`
-- **收盘时间**: {get_beijing_time_str(close_time)}
-
----
-> ⚠️ **1h 风控铁律提醒**:
-> 1h K 线已确定收盘{action_verb}，趋势结构失效！请立即执行**{close_cmd}**，杜绝抗单侥幸心理。
-
-👉 **[查看 TradingView 1h 图表]({tv_link})**
+[1h 图表]({tv_link})
 """
         triggered_alerts.append((sym, side, candle, close_price, title, desp))
 
@@ -1832,25 +1730,16 @@ def check_feature_4_trailing_stops(
 
             atr_pct_disp = _parse_optional_finite_float(pos.get("entry_atr_1h_pct"))
             atr_note = f" (1h ATR {atr_pct_disp:.2f}%)" if atr_pct_disp is not None else ""
-            side_cn = "多单 (LONG)" if side == "LONG" else "空单 (SHORT)"
-            best_label = f"最高: `${format_alert_price(highest_price)}`" if side == "LONG" else f"最低: `${format_alert_price(lowest_price)}`"
+            best_label = f"最高 `${format_alert_price(highest_price)}`" if side == "LONG" else f"最低 `${format_alert_price(lowest_price)}`"
 
             if needs_activation:
                 assert lock_price is not None
                 activation_price = float(pos["pending_trailing_activation_price"])
                 activation_gain = ((activation_price - entry_price) * direction_sign / entry_price) * 100.0
-                title = f"🎯 【ATR 移动保本】{sym} [{side}] 浮盈 +{activation_gain:.2f}%，锁定 +{eff_lock_pct:.2f}% 保本！"
-                desp = f"""### 🎯 【ATR 动态移动保本启动】移动锁利提醒
-
-- **持仓标的**: `{sym}` · `{side_cn}`
-- **开仓均价**: `${format_alert_price(entry_price)}`
-- **激活行情价**: `${format_alert_price(activation_price)}` ({best_label})
-- **激活浮盈**: `+{activation_gain:.2f}%` (触发门槛 `+{eff_act_pct:.2f}%`{atr_note})
-- **移动保本线**: `${format_alert_price(lock_price)}` (`+{eff_lock_pct:.2f}%` 利润安全线)
-- **触发时间**: {get_beijing_time_str()}
-
----
-> 系统已记录动态保本预警线 `${format_alert_price(lock_price)}`。10s 实时巡检触线时将发送平仓锁利通知。
+                title = f"🎯 【ATR 保本激活】{sym} [{side}] +{activation_gain:.2f}%，锁 +{eff_lock_pct:.2f}%"
+                desp = f"""- **均价 / 现价**: `${format_alert_price(entry_price)}` / `${format_alert_price(activation_price)}` (`+{activation_gain:.2f}%` · {best_label})
+- **保本触发线**: `${format_alert_price(lock_price)}` (`+{eff_lock_pct:.2f}%`{atr_note})
+- **时间**: {get_beijing_time_str()}
 """
                 activation_alerts.append((sym, side, lock_price, title, desp))
 
@@ -1869,19 +1758,10 @@ def check_feature_4_trailing_stops(
                     trigger_pct = ((trigger_price - entry_price) * direction_sign / entry_price) * 100.0
                     close_action = "平多" if side == "LONG" else "平空"
 
-                    title = f"🔔 【移动保本离场】{sym} [{side}] 触及保本线，请{close_action}锁利离场！"
-                    desp = f"""### 🔔 【ATR 移动保本触发】建议市价{close_action}落袋为安！
-
-- **持仓标的**: `{sym}` · `{side_cn}`
-- **开仓均价**: `${format_alert_price(entry_price)}`
-- **触发行情价**: `${format_alert_price(trigger_price)}`
-- **锁利触发线**: `${format_alert_price(lock_price)}` (`+{eff_lock_pct:.2f}%`{atr_note})
-- **触发浮动收益**: `{trigger_pct:+.2f}%`
-- **触发时间**: {get_beijing_time_str()}
-
----
-> 💰 **操作指引**:
-> 行情回撤触及动态保本安全线，请在币安确认当前仓位与可执行价格并及时{close_action}锁利。
+                    title = f"🔔 【保本离场】{sym} [{side}] 触线，{close_action}"
+                    desp = f"""- **触发价 / 锁利线**: `${format_alert_price(trigger_price)}` / `${format_alert_price(lock_price)}` (`+{eff_lock_pct:.2f}%`{atr_note})
+- **均价 / 收益**: `${format_alert_price(entry_price)}` (`{trigger_pct:+.2f}%`)
+- **时间**: {get_beijing_time_str()}
 """
                     profit_lock_alerts.append((sym, side, trigger_price, lock_price, title, desp))
 
@@ -2101,28 +1981,16 @@ def check_position_15m_ema10_pullback(
         entry_price = float(pos["entry_price"])
         pnl_pct = ((curr_price - entry_price) * dir_sign / entry_price) * 100.0 if entry_price > 0 else 0.0
         dist_raw_pct = ((curr_price - live_ema10) / live_ema10) * 100.0
-        side_cn = "多单 (LONG)" if side == "LONG" else "空单 (SHORT)"
-        add_action = "顺势加多" if side == "LONG" else "顺势加空"
         add_count_next = int(pos.get("ema10_pullback_count") or 0) + 1
         tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
         tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
 
-        title = f"⚡ 【15m 触及 EMA10 加仓】{sym} [{side}] 盘中回踩 ${format_alert_price(live_ema10)}"
-        desp = f"""### ⚡ 【15m 盘中触及 EMA10】{add_action}窗口提醒（第 {add_count_next} 次）！
+        title = f"⚡ 【15m 触及 EMA10 加仓】{sym} [{side}] @ ${format_alert_price(curr_price)}"
+        desp = f"""- **现价 / EMA10 / EMA5**: `${format_alert_price(curr_price)}` / `${format_alert_price(live_ema10)}` / `${format_alert_price(live_ema5)}` (`{dist_raw_pct:+.2f}%`)
+- **均价 / 浮盈**: `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`) · 第 `{add_count_next}` 次
+- **时间**: {get_beijing_time_str(eval_ts)}
 
-- **持仓标的**: `{sym}` · **{side_cn}**
-- **当前实时价**: `${format_alert_price(curr_price)}`
-- **15m 实时 EMA10**: `${format_alert_price(live_ema10)}` (偏离 `{dist_raw_pct:+.2f}%`)
-- **15m 实时 EMA5**: `${format_alert_price(live_ema5)}` (仍保持顺向排列)
-- **当前开仓均价**: `${format_alert_price(entry_price)}` (当前浮盈 `{pnl_pct:+.2f}%`)
-- **触发时间**: {get_beijing_time_str(eval_ts)}
-
----
-> 📈 **加仓执行要点**:
-> 1. 建议按金字塔递减轻仓（如 `0.3x ~ 0.5x` 底仓）执行{add_action}，避免把均价抬到末段高位；
-> 2. 本次为盘中触线实时提醒：若当前 `15m` 最终收回到防守趋势线内，加仓与底仓一并按 `15m` 破线硬止损执行！
-
-👉 **[查看 15m 图表]({tv_15m_link})** | **[查看 1h 图表]({tv_1h_link})**
+[15m 图表]({tv_15m_link}) · [1h 图表]({tv_1h_link})
 """
         event = {
             "symbol": sym,
