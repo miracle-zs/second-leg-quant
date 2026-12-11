@@ -9,6 +9,8 @@
     formatSignedPct,
     getTvUrl,
     setIfChanged,
+    getPositionWatchKey,
+    buildPositionWatchButtonHtml,
   } = Common;
 
   const EXT_ARROW_SVG = Common.getExtArrowSvg('text-[#7f91a8]');
@@ -382,7 +384,7 @@
     setText('kpi-avg-hold', summary.avg_hold_duration_str || '--', getEl);
   }
 
-  function renderActivePositions(positions, getEl) {
+  function renderActivePositions(positions, getEl, watchMap) {
     const posTbody = typeof getEl === 'function' ? getEl('active-positions-tbody') : global.document.getElementById('active-positions-tbody');
     setText('active-pos-count-badge', positions.length + ' 活跃仓位', getEl);
 
@@ -548,6 +550,11 @@
       const entryDisp = formatDollarPrice(p.entry_price);
       const markDisp = formatDollarPrice(p.mark_price);
       const liqDisp = formatDollarPrice(p.liquidation_price);
+      const watchKey = typeof getPositionWatchKey === 'function' ? getPositionWatchKey(sym, side) : '';
+      const watchEntry = watchMap && watchKey ? watchMap[watchKey] : null;
+      const watchBtnHtml = typeof buildPositionWatchButtonHtml === 'function'
+        ? buildPositionWatchButtonHtml(sym, side, watchEntry, p.ema_1m_cross_watch)
+        : '';
 
       return (
         '<tr class="' + rowRiskClass + ' transition-colors font-mono tabular-nums text-xs">' +
@@ -558,6 +565,7 @@
               '</a>' +
               sideBadge +
               '<button type="button" class="row-kline-chip" data-kline-kind="position" data-interval="1h" data-idx="' + idx + '" title="预览 ' + safeSym + ' 1h 风控 K线">1h图</button>' +
+              watchBtnHtml +
             '</div>' +
           '</td>' +
           '<td class="px-3.5 py-2.5 text-right text-[#f1f5f9] whitespace-nowrap"><div>' + escapeHtml(levStr) + ' · ' + escapeHtml(notionalStr) + '</div><div class="text-[10px] text-[#7f91a8]">' + escapeHtml(amtStr) + '</div></td>' +

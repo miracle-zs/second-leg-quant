@@ -32,9 +32,12 @@ from binance_client import BINANCE_FUTURES_BASE_URL  # noqa: E402
 from config import (  # noqa: E402
     DEFAULT_TV_LAYOUT_ID,
     HIGH_TURNOVER_THRESHOLD,
+    clean_symbol,
     get_atr_trailing_config,
     get_env_setting,
     get_watchlist_symbols,
+    normalize_position_side,
+    position_storage_key,
 )
 import db_store  # noqa: E402
 import http_client  # noqa: E402
@@ -225,6 +228,24 @@ def _is_valid_symbol(symbol: str) -> bool:
     if not isinstance(symbol, str) or not (5 <= len(symbol) <= 32):
         return False
     return _SYMBOL_PATTERN.fullmatch(symbol) is not None
+
+
+def _build_position_watch_map(positions: list[dict[str, object]]) -> dict[str, dict[str, Any]]:
+    watches: dict[str, dict[str, Any]] = {}
+    for pos in positions:
+        sym = clean_symbol(str(pos.get("symbol") or ""))
+        if not sym:
+            continue
+        side = normalize_position_side(str(pos["side"]) if pos.get("side") is not None else None)
+        key = position_storage_key(sym, side)
+        watches[key] = {
+            "symbol": sym,
+            "side": side,
+            "enabled": bool(pos.get("ema_1m_cross_watch")),
+            "since": pos.get("ema_1m_cross_watch_since"),
+            "triggered_at": pos.get("ema_1m_cross_triggered_at"),
+        }
+    return watches
 
 
 def _extract_client_ip(handler: Any) -> str:
@@ -1032,6 +1053,26 @@ def create_handler(
                 )
                 return
 
+            if path == "/api/position-watch":
+                try:
+                    positions = db_store.load_open_positions(database)
+                except sqlite3.Error as exc:
+                    self.log_error("SQLite error reading open_positions: %s", exc)
+                    self._send_json_error(500, "Database error", send_body=send_body)
+                    return
+                body = json.dumps(
+                    {"watches": _build_position_watch_map(positions)},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self._send_bytes(
+                    200,
+                    body,
+                    "application/json; charset=utf-8",
+                    cache_control="no-store",
+                    send_body=send_body,
+                )
+                return
+
             if path == "/api/drawings":
                 layout_id = get_env_setting("TRADINGVIEW_LAYOUT_ID", DEFAULT_TV_LAYOUT_ID)
                 cache_path = database.parent / f"tradingview_drawings_{layout_id}.json"
@@ -1126,11 +1167,100 @@ def create_handler(
 
             self.send_error(404)
 
+        def _handle_post_position_watch(self) -> None:
+            raw_len = _get_header(self.headers, "Content-Length")
+            if raw_len is None:
+                self._send_json_error(400, "Missing Content-Length")
+                return
+            try:
+                content_len = int(raw_len.strip())
+            except ValueError:
+                self._send_json_error(400, "Invalid Content-Length")
+                return
+            if content_len <= 0 or content_len > 4096:
+                status = 413 if content_len > 4096 else 400
+                self._send_json_error(status, "Invalid request payload size")
+                return
+            raw_body = self.rfile.read(content_len)
+            try:
+                payload = json.loads(raw_body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._send_json_error(400, "Invalid JSON payload")
+                return
+            if not isinstance(payload, dict):
+                self._send_json_error(400, "JSON object expected")
+                return
+
+            raw_sym = payload.get("symbol")
+            raw_side = payload.get("side")
+            enabled = payload.get("enabled")
+            if not isinstance(raw_sym, str):
+                self._send_json_error(400, "Invalid symbol")
+                return
+            sym = clean_symbol(raw_sym.strip().upper())
+            if not _is_valid_symbol(sym):
+                self._send_json_error(400, "Invalid symbol")
+                return
+            if not isinstance(raw_side, str) or raw_side.strip().upper() not in ("LONG", "SHORT"):
+                self._send_json_error(400, "side must be LONG or SHORT")
+                return
+            side = normalize_position_side(raw_side.strip().upper())
+            if not isinstance(enabled, bool):
+                self._send_json_error(400, "enabled must be boolean")
+                return
+
+            try:
+                with db_store.transaction(database) as conn:
+                    positions = db_store.load_open_positions(database, conn=conn)
+                    target: Optional[dict[str, object]] = None
+                    for pos in positions:
+                        if pos.get("symbol") == sym and pos.get("side") == side:
+                            target = pos
+                            break
+                    if target is None:
+                        self._send_json_error(404, f"Open position not found: {sym} [{side}]")
+                        return
+                    target["ema_1m_cross_watch"] = enabled
+                    if enabled:
+                        target["ema_1m_cross_watch_since"] = int(time.time())
+                        target.pop("ema_1m_cross_triggered_at", None)
+                        target.pop("ema_1m_cross_triggered_bucket", None)
+                    else:
+                        target.pop("ema_1m_cross_watch_since", None)
+                    db_store.save_open_positions(database, positions, conn=conn)
+                    watches = _build_position_watch_map(positions)
+            except sqlite3.Error as exc:
+                self.log_error("SQLite error updating open_positions watch: %s", exc)
+                self._send_json_error(500, "Database error")
+                return
+
+            body = json.dumps(
+                {"ok": True, "symbol": sym, "side": side, "enabled": enabled, "watches": watches},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            self._send_bytes(
+                200,
+                body,
+                "application/json; charset=utf-8",
+                cache_control="no-store",
+            )
+
         def do_GET(self) -> None:
             self._handle_get(send_body=True)
 
         def do_HEAD(self) -> None:
             self._handle_get(send_body=False)
+
+        def do_POST(self) -> None:
+            self._security_headers_sent = False
+            path = urlsplit(self.path).path
+            if path == "/api/position-watch":
+                self._handle_post_position_watch()
+                return
+            if path.startswith("/api/"):
+                self._send_json_error(404, "Not found")
+                return
+            self.send_error(404)
 
     return Handler
 

@@ -34,12 +34,17 @@ class TestAPISecurityP0(unittest.TestCase):
         *,
         headers: dict[str, str] | None = None,
         client_address: tuple[str, int] | None = None,
+        body_bytes: bytes = b"",
     ) -> tuple[int, dict[str, str], bytes, list[tuple]]:
         handler = handler_cls.__new__(handler_cls)
         handler.path = raw_path
-        handler.headers = headers or {}
+        hdrs = dict(headers or {})
+        if method == "POST" and "Content-Length" not in hdrs:
+            hdrs["Content-Length"] = str(len(body_bytes))
+        handler.headers = hdrs
         if client_address is not None:
             handler.client_address = client_address
+        handler.rfile = io.BytesIO(body_bytes)
         handler.wfile = io.BytesIO()
         status_box: dict[str, int] = {}
         resp_headers: dict[str, str] = {}
@@ -53,6 +58,8 @@ class TestAPISecurityP0(unittest.TestCase):
 
         if method == "HEAD":
             handler.do_HEAD()
+        elif method == "POST":
+            handler.do_POST()
         else:
             handler.do_GET()
         return status_box.get("code", 0), resp_headers, handler.wfile.getvalue(), error_logs
@@ -402,6 +409,63 @@ class TestAPISecurityP0(unittest.TestCase):
                 line.startswith("add_header"),
                 f"Unexpected add_header could override parent headers: {line}",
             )
+
+    def test_position_watch_get_post_validation_and_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "watch.sqlite3"
+            handler_cls = api.create_handler(db_path)
+
+            code, _, body, _ = self._invoke(handler_cls, "GET", "/api/position-watch")
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(body.decode("utf-8")), {"watches": {}})
+
+            # Missing open position -> 404
+            bad_missing = json.dumps({"symbol": "BTCUSDT", "side": "SHORT", "enabled": True}).encode("utf-8")
+            code_404, _, _, _ = self._invoke(handler_cls, "POST", "/api/position-watch", body_bytes=bad_missing)
+            self.assertEqual(code_404, 404)
+
+            # Invalid symbol / non-boolean enabled / oversized payload -> 400 / 413
+            code_sym, _, _, _ = self._invoke(
+                handler_cls, "POST", "/api/position-watch",
+                body_bytes=json.dumps({"symbol": "../BAD", "side": "LONG", "enabled": True}).encode("utf-8"),
+            )
+            self.assertEqual(code_sym, 400)
+            code_bool, _, _, _ = self._invoke(
+                handler_cls, "POST", "/api/position-watch",
+                body_bytes=json.dumps({"symbol": "BTCUSDT", "side": "LONG", "enabled": "yes"}).encode("utf-8"),
+            )
+            self.assertEqual(code_bool, 400)
+            code_big, _, _, _ = self._invoke(
+                handler_cls, "POST", "/api/position-watch",
+                headers={"Content-Length": "5000"},
+                body_bytes=b"{}",
+            )
+            self.assertEqual(code_big, 413)
+
+            # Persist an open position and toggle watch ON -> GET reflects ON -> toggle OFF
+            db_store.save_open_positions(
+                db_path,
+                [{"symbol": "BTCUSDT", "side": "SHORT", "entry_price": 50000.0, "amount": 0.2, "status": "OPEN"}],
+            )
+            code_on, _, body_on, _ = self._invoke(
+                handler_cls, "POST", "/api/position-watch",
+                body_bytes=json.dumps({"symbol": "btcusdt", "side": "short", "enabled": True}).encode("utf-8"),
+            )
+            self.assertEqual(code_on, 200)
+            payload_on = json.loads(body_on.decode("utf-8"))
+            self.assertTrue(payload_on["ok"])
+            self.assertTrue(payload_on["watches"]["BTCUSDT:SHORT"]["enabled"])
+            self.assertIsNotNone(payload_on["watches"]["BTCUSDT:SHORT"]["since"])
+
+            _, _, body_get, _ = self._invoke(handler_cls, "GET", "/api/position-watch")
+            self.assertTrue(json.loads(body_get.decode("utf-8"))["watches"]["BTCUSDT:SHORT"]["enabled"])
+
+            code_off, _, body_off, _ = self._invoke(
+                handler_cls, "POST", "/api/position-watch",
+                body_bytes=json.dumps({"symbol": "BTCUSDT", "side": "SHORT", "enabled": False}).encode("utf-8"),
+            )
+            self.assertEqual(code_off, 200)
+            self.assertFalse(json.loads(body_off.decode("utf-8"))["watches"]["BTCUSDT:SHORT"]["enabled"])
 
 
 if __name__ == "__main__":

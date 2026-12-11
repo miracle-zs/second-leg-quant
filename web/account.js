@@ -13,6 +13,8 @@
     setButtonBusy,
     updateStatusBadge,
     createPollScheduler,
+    fetchPositionWatchMap,
+    togglePosition1mWatch,
   } = Common;
 
   const debounce = Common.debounce;
@@ -48,6 +50,8 @@
   let latestSnapshot = '';
   let lastEtag = null;
   let accountController = null;
+  let positionWatchMap = null;
+  let lastWatchSig = '';
   let accountKeydownBound = false;
   let modalCollectionKind = null;
   let modalCollectionIdx = -1;
@@ -139,7 +143,7 @@
       }
       updateApiStatusBadge(accountData, false);
       renderKpis(summary, getCachedEl);
-      renderPositionsTable(positions, getCachedEl);
+      renderPositionsTable(positions, getCachedEl, positionWatchMap);
       renderHistoryTable();
       updateCharts(accountData);
     } catch (err) {
@@ -242,6 +246,21 @@
       if (tbody && !tbody.dataset.bound) {
         tbody.dataset.bound = 'true';
         tbody.addEventListener('click', (e) => {
+          const watchBtn = e && e.target && typeof e.target.closest === 'function' ? e.target.closest('.btn-toggle-1m-tp-watch') : null;
+          if (watchBtn && kind === 'position') {
+            const sym = watchBtn.getAttribute('data-sym');
+            const side = watchBtn.getAttribute('data-side');
+            if (sym && side) {
+              togglePosition1mWatch(watchBtn, sym, side, (watches) => {
+                positionWatchMap = watches;
+                lastWatchSig = JSON.stringify(watches);
+                if (currentAccountData && Array.isArray(currentAccountData.active_positions)) {
+                  renderPositionsTable(currentAccountData.active_positions, getCachedEl, positionWatchMap);
+                }
+              });
+            }
+            return;
+          }
           const btn = e && e.target && typeof e.target.closest === 'function' ? e.target.closest('button[data-kline-kind]') : null;
           const idx = btn ? Number.parseInt(btn.getAttribute('data-idx'), 10) : NaN;
           const interval = btn ? (btn.getAttribute('data-interval') || undefined) : undefined;
@@ -394,18 +413,33 @@
     try {
       const headers = {};
       if (lastEtag) headers['If-None-Match'] = lastEtag;
-      const [, { notModified, etag, data, text: snapshot }] = await Promise.all([
+      const [, { notModified, etag, data, text: snapshot }, watches] = await Promise.all([
         ensureConfig(),
         fetchJsonWithTimeout(
           'api/account',
           { cache: 'no-store', headers, signal: controller.signal },
           12000
         ),
+        fetchPositionWatchMap(controller.signal).catch(() => null),
       ]);
       if (loadId !== activeLoadId) return;
       lastSuccessfulLoadAt = Date.now();
+      let watchChanged = false;
+      if (watches !== null) {
+        const nextWatchSig = JSON.stringify(watches);
+        if (nextWatchSig !== lastWatchSig) {
+          lastWatchSig = nextWatchSig;
+          positionWatchMap = watches;
+          watchChanged = true;
+        }
+      }
       if (notModified) {
-        if (currentAccountData) updateApiStatusBadge(currentAccountData, false);
+        if (currentAccountData) {
+          updateApiStatusBadge(currentAccountData, false);
+          if (watchChanged && Array.isArray(currentAccountData.active_positions)) {
+            renderPositionsTable(currentAccountData.active_positions, getCachedEl, positionWatchMap);
+          }
+        }
         hideLoadStatus();
         return;
       }

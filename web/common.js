@@ -624,6 +624,67 @@
     return ok;
   }
 
+  function getPositionWatchKey(sym, side) {
+    const clean = typeof sym === 'string' ? sym.trim().toUpperCase() : '';
+    const normSide = typeof side === 'string' && side.trim().toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
+    return clean ? `${clean}:${normSide}` : '';
+  }
+
+  function buildPositionWatchButtonHtml(sym, side, watchEntry, fallbackEnabled) {
+    const clean = typeof sym === 'string' ? sym.trim().toUpperCase() : '';
+    const normSide = typeof side === 'string' && side.trim().toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
+    if (!clean) return '';
+    const safeSym = escapeHtml(clean);
+    const safeSide = escapeHtml(normSide);
+    const enabled = watchEntry && typeof watchEntry.enabled === 'boolean'
+      ? watchEntry.enabled
+      : Boolean(fallbackEnabled);
+    const dot = enabled
+      ? '<span class="w-1.5 h-1.5 rounded-full bg-[#f0b429]" aria-hidden="true"></span>'
+      : '';
+    const label = enabled ? '1m止盈中' : '1m止盈';
+    const crossHint = normSide === 'SHORT' ? 'EMA5 > EMA10 金叉' : 'EMA5 < EMA10 死叉';
+    const trigNote = watchEntry && Number.isFinite(Number(watchEntry.triggered_at))
+      ? `（上次触发 ${formatBeijingTime(Number(watchEntry.triggered_at))}）`
+      : '';
+    const title = `${enabled ? '点击关闭' : '点击开启'}：每分钟收盘检测 1m ${crossHint}即推止盈通知${trigNote}`;
+    return `<button type="button" class="btn-toggle-1m-tp-watch watch-chip-btn shrink-0" data-sym="${safeSym}" data-side="${safeSide}" aria-pressed="${enabled ? 'true' : 'false'}" title="${escapeHtml(title)}">${dot}<span>${label}</span></button>`;
+  }
+
+  async function fetchPositionWatchMap(signal) {
+    const res = await fetchJsonWithTimeout('api/position-watch', { cache: 'no-store', signal }, 8000);
+    return res && res.data && res.data.watches && typeof res.data.watches === 'object' ? res.data.watches : {};
+  }
+
+  async function togglePosition1mWatch(btn, sym, side, onUpdated) {
+    if (!btn || !sym || !side) return;
+    const prevEnabled = btn.getAttribute('aria-pressed') === 'true';
+    const nextEnabled = !prevEnabled;
+    btn.disabled = true;
+    try {
+      const { data } = await fetchJsonWithTimeout(
+        'api/position-watch',
+        {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ symbol: sym, side, enabled: nextEnabled }),
+        },
+        8000
+      );
+      if (typeof onUpdated === 'function' && data && data.watches) {
+        onUpdated(data.watches);
+      }
+      showToast(`${nextEnabled ? '已开启' : '已关闭'} ${sym} [${side}] 1m 交叉止盈提醒`);
+    } catch (err) {
+      console.error('Failed to toggle 1m take-profit watch:', err);
+      const errMsg = err && err.message ? err.message : '操作失败';
+      showToast(`1m 止盈开关切换失败: ${errMsg}`);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   if (typeof global.document !== 'undefined' && typeof global.document.querySelector === 'function') {
     const syncLinks = () => {
       ensureConfig().catch((err) => console.error('Failed to load /api/config:', err));
@@ -665,5 +726,9 @@
     createPollScheduler,
     showToast,
     copyText,
+    getPositionWatchKey,
+    buildPositionWatchButtonHtml,
+    fetchPositionWatchMap,
+    togglePosition1mWatch,
   });
 })(window);

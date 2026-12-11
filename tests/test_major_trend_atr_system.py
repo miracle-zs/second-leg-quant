@@ -1106,6 +1106,121 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(res_second[0]["symbol"], "ETHUSDT")
         self.assertEqual(res_second[0]["pullback_count"], 2)
 
+    def test_position_1m_ema_cross_take_profit_arms_triggers_and_resets(self) -> None:
+        base_ts = 1_796_544_000
+        pos_store = tad.PositionStore(self.db_path)
+        pos_store.add_position("BTCUSDT", 50000.0, amount=0.2, side="SHORT")
+        pos_store.add_position("ETHUSDT", 1450.0, amount=2.0, side="LONG")
+
+        # Mark BTC SHORT armed at base_ts + 20, leave ETH LONG disarmed initially
+        with pos_store.transaction():
+            for p in pos_store.get_open_positions():
+                if p["symbol"] == "BTCUSDT":
+                    p["ema_1m_cross_watch"] = True
+                    p["ema_1m_cross_watch_since"] = base_ts + 20
+            pos_store.save()
+
+        # 1. Pre-cross (both last bars still bearish: 50500 down to 49000) -> NO alert, switch stays armed
+        bear_closes = [50500.0 - i * 40.0 for i in range(25)]
+        bear_bars = _make_ohlc_bars(bear_closes, start_ts=base_ts - 24 * 60, step_sec=60)
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res_hold = arc.check_position_1m_ema_cross_take_profit(
+                self.notifier,
+                pos_store,
+                now_ts=float(base_ts + 66),
+                candle_fetcher=lambda _s, _iv, _lim: bear_bars,
+            )
+        self.assertEqual(res_hold, [])
+        mock_send.assert_not_called()
+        btc_now = next(p for p in pos_store.get_open_positions() if p["symbol"] == "BTCUSDT")
+        self.assertTrue(btc_now["ema_1m_cross_watch"])
+
+        # 2. Golden cross (EMA5 crosses > EMA10 on bar closed BEFORE watch_since) -> ignored
+        flat_then_up = [50000.0] * 20 + [49900.0, 49850.0, 49820.0, 49810.0, 50300.0]
+        stale_bars = _make_ohlc_bars(flat_then_up, start_ts=base_ts - 25 * 60, step_sec=60)
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res_stale = arc.check_position_1m_ema_cross_take_profit(
+                self.notifier,
+                pos_store,
+                now_ts=float(base_ts + 66),
+                candle_fetcher=lambda _s, _iv, _lim: stale_bars,
+            )
+        self.assertEqual(res_stale, [])
+        mock_send.assert_not_called()
+
+        # 3. Fresh golden cross closed AFTER since (base_ts + 60 - 1) -> fires alert & auto-resets switch!
+        fresh_bars = _make_ohlc_bars(flat_then_up, start_ts=base_ts - 24 * 60, step_sec=60)
+        s_fresh = ssp.evaluate_timeframe_trend_series(fresh_bars, fast=5, slow=10)
+        self.assertLessEqual(s_fresh[-2][1], s_fresh[-2][2])
+        self.assertGreater(s_fresh[-1][1], s_fresh[-1][2])
+
+        # First simulate send failure -> keeps watch armed & sets had_error
+        err_status: dict = {}
+        with patch.object(self.notifier, "send_alert", return_value=False) as mock_fail:
+            res_fail = arc.check_position_1m_ema_cross_take_profit(
+                self.notifier,
+                pos_store,
+                now_ts=float(base_ts + 66),
+                candle_fetcher=lambda _s, _iv, _lim: fresh_bars,
+                status=err_status,
+            )
+        self.assertEqual(res_fail, [])
+        self.assertEqual(mock_fail.call_count, 1)
+        self.assertTrue(err_status.get("had_error"))
+        self.assertTrue(next(p for p in pos_store.get_open_positions() if p["symbol"] == "BTCUSDT")["ema_1m_cross_watch"])
+
+        # Now send succeeds -> fires 1 alert & resets ema_1m_cross_watch=False
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_ok:
+            res_hit = arc.check_position_1m_ema_cross_take_profit(
+                self.notifier,
+                pos_store,
+                now_ts=float(base_ts + 66),
+                candle_fetcher=lambda _s, _iv, _lim: fresh_bars,
+            )
+        self.assertEqual(len(res_hit), 1)
+        self.assertEqual(res_hit[0]["symbol"], "BTCUSDT")
+        self.assertEqual(res_hit[0]["side"], "SHORT")
+        self.assertIn("1m 止盈信号", mock_ok.call_args[0][0])
+        self.assertIn("平空止盈", mock_ok.call_args[0][0])
+        btc_after = next(p for p in pos_store.get_open_positions() if p["symbol"] == "BTCUSDT")
+        self.assertFalse(btc_after["ema_1m_cross_watch"])
+        self.assertEqual(btc_after["ema_1m_cross_triggered_at"], fresh_bars[-1]["close_time"])
+
+        # Re-run on next tick -> disarmed so zero duplicate alerts
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_none:
+            self.assertEqual(
+                arc.check_position_1m_ema_cross_take_profit(
+                    self.notifier,
+                    pos_store,
+                    now_ts=float(base_ts + 126),
+                    candle_fetcher=lambda _s, _iv, _lim: fresh_bars,
+                ),
+                [],
+            )
+        mock_none.assert_not_called()
+
+        # 4. Arm ETH LONG -> death cross (EMA5 < EMA10) triggers LONG take-profit alert
+        with pos_store.transaction():
+            for p in pos_store.get_open_positions():
+                if p["symbol"] == "ETHUSDT":
+                    p["ema_1m_cross_watch"] = True
+                    p["ema_1m_cross_watch_since"] = base_ts + 10
+            pos_store.save()
+        up_then_down = [1450.0] * 20 + [1460.0, 1465.0, 1468.0, 1469.0, 1430.0]
+        death_bars = _make_ohlc_bars(up_then_down, start_ts=base_ts - 24 * 60, step_sec=60)
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_eth:
+            res_eth = arc.check_position_1m_ema_cross_take_profit(
+                self.notifier,
+                pos_store,
+                now_ts=float(base_ts + 66),
+                candle_fetcher=lambda _s, _iv, _lim: death_bars,
+            )
+        self.assertEqual(len(res_eth), 1)
+        self.assertEqual(res_eth[0]["symbol"], "ETHUSDT")
+        self.assertEqual(res_eth[0]["side"], "LONG")
+        self.assertIn("1m 死叉", mock_eth.call_args[0][0])
+        self.assertIn("平多止盈", mock_eth.call_args[0][0])
+
 
 class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
     def test_drawdown_never_exceeds_100pct_after_deposit_and_loss(self) -> None:
@@ -1502,6 +1617,13 @@ assert.ok(cockpitEl.innerHTML.includes('15m 未画线'), 'Expected unsynced plac
 assert.ok(cockpitEl.innerHTML.includes('1h风控图'), 'Expected embedded position strip with 1h风控图 in ETH cockpit card');
 assert.ok(cockpitEl.innerHTML.includes('@ $3200.00') && cockpitEl.innerHTML.includes('峰值'), 'Expected entry price & peak gain label in cockpit position strip');
 assert.ok(cockpitEl.innerHTML.includes('1h巡检'), 'Expected 1h defense badge in cockpit position strip');
+assert.ok(cockpitEl.innerHTML.includes('btn-toggle-1m-tp-watch') && cockpitEl.innerHTML.includes('1m止盈'), 'Expected 1m take-profit toggle pill on cockpit position strip');
+
+const watchActiveEl = makeEl();
+R.renderCockpitCards(watchActiveEl, sample, posMap, drawMap, nowMs, resMap, {
+  'ETHUSDT:SHORT': { symbol: 'ETHUSDT', side: 'SHORT', enabled: true, triggered_at: null },
+});
+assert.ok(watchActiveEl.innerHTML.includes('1m止盈中') && watchActiveEl.innerHTML.includes('aria-pressed="true"'), 'Expected active 1m止盈中 toggle state when watchMap enabled');
 
 // Verify cockpit summary badge & live price flash + live multi-trendline distance update
 const summaryEl = makeEl();
@@ -1662,6 +1784,9 @@ const posHtml = getEl('active-positions-tbody').innerHTML;
 assert.ok(posHtml.includes('+2.0% / +2.4%'), 'Expected dynamic SHORT ATR progress bar (+2.0% / +2.4%), got: ' + posHtml);
 assert.ok(posHtml.includes('1h 巡检中'), 'Expected 1h monitoring badge');
 assert.ok(posHtml.includes('data-interval="1h"') && posHtml.includes('>1h图<'), 'Expected 1h图 chip on active positions');
+assert.ok(posHtml.includes('btn-toggle-1m-tp-watch') && posHtml.includes('1m止盈'), 'Expected 1m take-profit toggle button on active positions row');
+T.renderActivePositions(positionsWithMissingAtr, getEl, { 'ETHUSDT:SHORT': { symbol: 'ETHUSDT', side: 'SHORT', enabled: true } });
+assert.ok(getEl('active-positions-tbody').innerHTML.includes('1m止盈中'), 'Expected active 1m止盈中 label on account positions row when watchMap enabled');
 assert.ok(posHtml.includes('ATR 待同步'), 'Expected explicit ATR 待同步 badge when ATR params missing');
 assert.ok(!posHtml.includes('+3.0%'), 'Must NOT fabricate 3.0% fallback when ATR params are null');
 

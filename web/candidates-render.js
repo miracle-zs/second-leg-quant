@@ -11,6 +11,8 @@
     getTvSymbol,
     getTvUrl,
     setIfChanged,
+    getPositionWatchKey,
+    buildPositionWatchButtonHtml,
   } = Common;
 
   const priceFlashTimers = new WeakMap();
@@ -204,10 +206,16 @@
     return lines.map((ln) => buildDrawingChipHtml(ln, intervalLabel, currentPrice, safeSym, safeTvSym, nowMs)).join('');
   }
 
-  function buildCockpitPositionStripHtml(positions, safeSym, safeTvSym) {
+  function buildCockpitPositionStripHtml(positions, safeSym, safeTvSym, watchMap) {
     if (!Array.isArray(positions) || positions.length === 0) return '';
     return positions.map((p) => {
+      const rawSym = p && typeof p.symbol === 'string' ? p.symbol.trim() : safeSym;
       const side = String(p.side || '').trim().toUpperCase();
+      const watchKey = typeof getPositionWatchKey === 'function' ? getPositionWatchKey(rawSym, side) : '';
+      const watchEntry = watchMap && watchKey ? watchMap[watchKey] : null;
+      const watchBtnHtml = typeof buildPositionWatchButtonHtml === 'function'
+        ? buildPositionWatchButtonHtml(rawSym, side, watchEntry, p.ema_1m_cross_watch)
+        : '';
       const dirSign = side === 'SHORT' ? -1 : 1;
       const sideBadge = side === 'SHORT'
         ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono font-semibold bg-[#f25565]/15 text-[#f8717e] border border-[#f25565]/35">SHORT</span>'
@@ -274,7 +282,10 @@
             <span class="font-bold ${pnlCls}">${escapeHtml(formatSignedUsdCompact(upnl))}</span>
             <span class="text-[10px] ${pnlCls}">(${escapeHtml(roeStr)})</span>
           </div>
-          <button type="button" class="btn-preview-pos-kline row-kline-chip shrink-0" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-side="${escapeHtml(side)}" title="打开 ${safeSym} ${escapeHtml(side)} 1h 风控图">1h风控图</button>
+          <div class="flex items-center gap-1 shrink-0">
+            ${watchBtnHtml}
+            <button type="button" class="btn-preview-pos-kline row-kline-chip shrink-0" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-side="${escapeHtml(side)}" title="打开 ${safeSym} ${escapeHtml(side)} 1h 风控图">1h风控图</button>
+          </div>
         </div>
         <div class="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-[#9fb0c5]">
           <div>${atrStatusHtml}</div>
@@ -324,7 +335,7 @@
     priceFlashTimers.set(priceEl, tid);
   }
 
-  function renderCockpitCards(container, list, positionsBySym, drawingsBySym, nowMs, resonanceBySym) {
+  function renderCockpitCards(container, list, positionsBySym, drawingsBySym, nowMs, resonanceBySym, watchMap) {
     if (!container) return;
     if (!list.length) {
       container.innerHTML = '<div class="col-span-full ledger-frame px-4 py-12 text-center text-xs text-[#9fb0c5]">观察池快照尚未生成，请点击右上角「刷新」重试</div>';
@@ -350,7 +361,7 @@
         : (resState === 'SHORT'
           ? '<span class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono font-semibold bg-[#f25565]/20 text-[#f8717e] border border-[#f25565]/45" title="4h/1h/15m/5m/1m 五周期 EMA(5/10) 全空共振">5周期空共振</span>'
           : '');
-      const posStripHtml = buildCockpitPositionStripHtml(symPositions, safeSym, safeTvSym);
+      const posStripHtml = buildCockpitPositionStripHtml(symPositions, safeSym, safeTvSym, watchMap);
 
       const priceStr = escapeHtml(formatCryptoPrice(c.price));
       const chgCls = isFiniteNum(c.price_chg_24h)

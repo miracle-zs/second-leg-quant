@@ -15,6 +15,8 @@
     setButtonBusy,
     createPollScheduler,
     showToast,
+    fetchPositionWatchMap,
+    togglePosition1mWatch,
   } = Common;
 
   const {
@@ -37,6 +39,9 @@
   let lastPositionsEtag = null;
   let lastPositionsSig = null;
   const activePositionsBySym = new Map();
+  let positionWatchMap = null;
+  let lastWatchSig = null;
+  let watchController = null;
 
   let lastDrawingsEtag = null;
   let lastDrawingsSig = null;
@@ -146,7 +151,15 @@
   }
 
   function renderCockpit() {
-    renderCockpitCards(cockpitGrid, candidatesState, activePositionsBySym, drawingsBySym, Date.now(), resonanceBySym);
+    renderCockpitCards(
+      cockpitGrid,
+      candidatesState,
+      activePositionsBySym,
+      drawingsBySym,
+      Date.now(),
+      resonanceBySym,
+      positionWatchMap
+    );
     renderSignalSeries();
   }
 
@@ -324,14 +337,38 @@
     }
   }
 
+  async function syncPositionWatchForCockpit() {
+    if (watchController) watchController.abort();
+    const controller = new AbortController();
+    watchController = controller;
+    try {
+      const watches = await fetchPositionWatchMap(controller.signal);
+      if (controller.signal.aborted) return false;
+      const nextSig = JSON.stringify(watches);
+      if (nextSig === lastWatchSig) return false;
+      lastWatchSig = nextSig;
+      positionWatchMap = watches;
+      return true;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return false;
+      console.warn('Cockpit position watch sync skipped:', err);
+      return false;
+    } finally {
+      if (watchController === controller) {
+        watchController = null;
+      }
+    }
+  }
+
   async function syncOverlaysForCockpit() {
-    const [posChanged, drawChanged, resChanged, sigChanged] = await Promise.all([
+    const [posChanged, drawChanged, resChanged, sigChanged, watchChanged] = await Promise.all([
       syncActivePositionsForCockpit(),
       syncDrawingsForCockpit(),
       syncResonanceForCockpit(),
       syncSignalsForCockpit(),
+      syncPositionWatchForCockpit(),
     ]);
-    if ((posChanged || drawChanged || resChanged) && candidatesState.length > 0) {
+    if ((posChanged || drawChanged || resChanged || watchChanged) && candidatesState.length > 0) {
       renderCockpit();
     } else if (sigChanged) {
       renderSignalSeries();
@@ -630,6 +667,20 @@
       if (e.target.closest('#btn-retry-candidates')) {
         e.stopPropagation();
         loadCandidateSnapshot({ force: true, manual: true });
+        return;
+      }
+      const watchBtn = e.target.closest('.btn-toggle-1m-tp-watch');
+      if (watchBtn) {
+        e.stopPropagation();
+        const sym = watchBtn.getAttribute('data-sym');
+        const side = watchBtn.getAttribute('data-side');
+        if (sym && side) {
+          togglePosition1mWatch(watchBtn, sym, side, (watches) => {
+            positionWatchMap = watches;
+            lastWatchSig = JSON.stringify(watches);
+            renderCockpit();
+          });
+        }
         return;
       }
       const posBtn = e.target.closest('.btn-preview-pos-kline');

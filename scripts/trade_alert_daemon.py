@@ -49,6 +49,7 @@ from alert_risk_checks import (  # noqa: E402
     check_feature_3_stop_loss,
     check_feature_4_trailing_stops,
     check_position_15m_ema10_pullback,
+    check_position_1m_ema_cross_take_profit,
     check_position_trend_misalignment,
 )
 from binance_client import (  # noqa: E402
@@ -501,6 +502,13 @@ def run_evaluation_cycle(
         status=f1_status,
         open_positions=pos_store.get_open_positions(),
     )
+    tp_1m_alerts = check_position_1m_ema_cross_take_profit(
+        notifier,
+        pos_store,
+        layout_id=layout_id,
+        now_ts=now_ts,
+        status=f1_status,
+    )
     bo_alerts = check_feature_2_breakout(
         notifier,
         state_store,
@@ -574,6 +582,7 @@ def run_evaluation_cycle(
         "position_15m_trend_warnings": len(trend_15m_warns),
         "position_15m_reentry_warnings": len(reentry_15m_warns),
         "position_15m_ema10_pullback_alerts": len(ema10_pullback_alerts),
+        "position_1m_ema_cross_tp_alerts": len(tp_1m_alerts),
         "position_1h_trend_alerts": len(trend_1h_alerts),
         "feature_3_stop_loss_signals": len(sl_alerts),
         "feature_3_had_error": bool(f3_status.get("had_error")),
@@ -740,7 +749,7 @@ class TradeAlertDaemon:
             f1_checked_in_iteration = False
             f1_had_error = False
 
-            # --- 1m 收盘窗口：Feature 1 五周期趋势共振 (4h/1h/15m/5m/1m, 不含 1d；全量落库，仅同向持仓推告警) ---
+            # --- 1m 收盘窗口：Feature 1 五周期趋势共振 (4h/1h/15m/5m/1m, 不含 1d；全量落库，仅同向持仓推告警) + 持仓 1m 交叉止盈开关 ---
             if seconds_into_1m >= 6 and self.last_evaluated_1m_bucket != bucket_1m:
                 f1_status: dict[str, Any] = {}
                 check_feature_1_resonance(
@@ -754,6 +763,14 @@ class TradeAlertDaemon:
                     status=f1_status,
                     open_positions=open_positions,
                 )
+                if any(bool(p.get("ema_1m_cross_watch")) for p in open_positions):
+                    check_position_1m_ema_cross_take_profit(
+                        self.notifier,
+                        self.pos_store,
+                        layout_id=layout_id,
+                        now_ts=now_ts,
+                        status=f1_status,
+                    )
                 f1_had_error = bool(f1_status.get("had_error"))
                 if not f1_had_error:
                     self.last_evaluated_1m_bucket = bucket_1m

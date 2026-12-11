@@ -2029,3 +2029,153 @@ def check_position_15m_ema10_pullback(
                 pos_store.save()
 
     return alerted
+
+
+def check_position_1m_ema_cross_take_profit(
+    notifier: ServerChanNotifier,
+    pos_store: PositionStore,
+    layout_id: str = DEFAULT_TV_LAYOUT_ID,
+    *,
+    now_ts: Optional[float] = None,
+    candle_fetcher: Optional[Callable[[str, str, int], list[dict]]] = None,
+    status: Optional[Dict[str, Any]] = None,
+) -> List[dict]:
+    """
+    持仓 1m EMA(5/10) 反向交叉止盈提醒（开关触发 · 每 1m 收盘检查）:
+    仅当持仓开启了 `ema_1m_cross_watch = True` 时生效：
+    - LONG 多单: 上根 1m 收盘 EMA5 >= EMA10，本根 1m 收盘 EMA5 < EMA10（死叉）→ 推送平多止盈提醒
+    - SHORT 空单: 上根 1m 收盘 EMA5 <= EMA10，本根 1m 收盘 EMA5 > EMA10（金叉）→ 推送平空止盈提醒
+    推送成功后自动复位开关 (`ema_1m_cross_watch = False`)，避免 1m 震荡反复刷屏。
+    """
+    armed = [
+        dict(p)
+        for p in pos_store.get_open_positions()
+        if bool(p.get("ema_1m_cross_watch"))
+    ]
+    if not armed:
+        return []
+
+    fetch_candles = (
+        candle_fetcher
+        if candle_fetcher is not None
+        else (lambda s, iv, lim: get_closed_candles(s, interval=iv, limit=lim, allow_empty=False))
+    )
+
+    series_by_sym: dict[str, tuple[list[dict], list[tuple[str, Optional[float], Optional[float], Optional[float]]]]] = {}
+    for pos in armed:
+        sym = normalize_futures_symbol(pos["symbol"])
+        if not sym or sym in series_by_sym:
+            continue
+        try:
+            bars = fetch_candles(sym, "1m", _FIVE_TF_KLINE_LIMIT)
+        except (BinanceAPIError, HttpError, TimeoutError, OSError) as e:
+            logger.warning(f"1m EMA 交叉止盈拉取 {sym} K线失败: {e}")
+            if status is not None:
+                status["had_error"] = True
+            continue
+        if not bars or len(bars) < 11:
+            continue
+        series = scanner.evaluate_timeframe_trend_series(bars, fast=5, slow=10, neutral_band_pct=0.03)
+        series_by_sym[sym] = (bars, series)
+
+    if not series_by_sym:
+        return []
+
+    eval_ts = float(now_ts) if now_ts is not None else time.time()
+    pending_alerts: list[tuple[tuple[str, str], str, str, dict[str, Any]]] = []
+
+    for pos in armed:
+        sym = normalize_futures_symbol(pos["symbol"])
+        side = normalize_position_side(pos.get("side"))
+        pair = series_by_sym.get(sym)
+        if pair is None:
+            continue
+        bars, series = pair
+        if len(series) < 2:
+            continue
+
+        _, prev_ema5, prev_ema10, _ = series[-2]
+        _, curr_ema5, curr_ema10, _ = series[-1]
+        if (
+            prev_ema5 is None
+            or prev_ema10 is None
+            or curr_ema5 is None
+            or curr_ema10 is None
+            or prev_ema10 <= 0
+            or curr_ema10 <= 0
+        ):
+            continue
+
+        last_bar = bars[-1]
+        curr_open_t = int(last_bar["open_time"])
+        curr_close_t = int(last_bar["close_time"])
+        curr_close = float(last_bar["close"])
+
+        since_raw = pos.get("ema_1m_cross_watch_since")
+        if since_raw is not None and curr_close_t < int(since_raw):
+            continue
+
+        dir_sign = 1.0 if side == "LONG" else -1.0
+        prev_aligned = (prev_ema5 - prev_ema10) * dir_sign >= 0
+        curr_crossed = (curr_ema5 - curr_ema10) * dir_sign < 0
+        if not (prev_aligned and curr_crossed):
+            continue
+
+        entry_price = float(pos["entry_price"])
+        pnl_pct = ((curr_close - entry_price) * dir_sign / entry_price) * 100.0 if entry_price > 0 else 0.0
+        spread_pct = ((curr_ema5 - curr_ema10) / curr_ema10) * 100.0
+        cross_label = "1m 金叉 (EMA5 > EMA10)" if side == "SHORT" else "1m 死叉 (EMA5 < EMA10)"
+        action_hint = "平空止盈" if side == "SHORT" else "平多止盈"
+        tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
+        tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
+
+        title = f"✂️ 【1m 止盈信号】{sym} [{side}] {cross_label}，可{action_hint}"
+        desp = f"""- **1m EMA5 / EMA10**: `{format_alert_price(curr_ema5)}` / `{format_alert_price(curr_ema10)}` (`{spread_pct:+.3f}%`)
+- **1m 收盘 / 均价**: `${format_alert_price(curr_close)}` / `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`)
+- **时间**: {get_beijing_time_str(float(curr_close_t))}（止盈开关已自动复位）
+
+[15m 图表]({tv_15m_link}) · [1h 图表]({tv_1h_link})
+"""
+        event = {
+            "symbol": sym,
+            "side": side,
+            "prev_ema5": prev_ema5,
+            "prev_ema10": prev_ema10,
+            "curr_ema5": curr_ema5,
+            "curr_ema10": curr_ema10,
+            "close_price": curr_close,
+            "pnl_pct": round(pnl_pct, 2),
+            "open_time": curr_open_t,
+            "close_time": curr_close_t,
+            "evaluated_at": int(eval_ts),
+        }
+        pending_alerts.append(((sym, side), title, desp, event))
+
+    notified_map: dict[tuple[str, str], dict[str, Any]] = {}
+    alerted: list[dict[str, Any]] = []
+    for pos_key, title, desp, event in pending_alerts:
+        if notifier.send_alert(title, desp):
+            notified_map[pos_key] = event
+            alerted.append(event)
+            logger.info(
+                f"✂️ {event['symbol']} [{event['side']}] 触发 1m EMA5/10 交叉止盈提醒并自动关闭开关！"
+            )
+        elif status is not None:
+            status["had_error"] = True
+
+    if notified_map:
+        with pos_store.transaction():
+            dirty = False
+            for p in pos_store.get_open_positions():
+                p_key = (normalize_futures_symbol(p["symbol"]), normalize_position_side(p.get("side")))
+                ev = notified_map.get(p_key)
+                if ev is not None:
+                    p["ema_1m_cross_watch"] = False
+                    p.pop("ema_1m_cross_watch_since", None)
+                    p["ema_1m_cross_triggered_at"] = ev["close_time"]
+                    p["ema_1m_cross_triggered_bucket"] = ev["open_time"]
+                    dirty = True
+            if dirty:
+                pos_store.save()
+
+    return alerted
