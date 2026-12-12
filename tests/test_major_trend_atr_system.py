@@ -406,25 +406,37 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
             "tradingview_layout_id": "ig0LuDL8",
             "atr_cfg": config.get_atr_trailing_config(),
         }
+        pos_store = tad.PositionStore(self.db_path)
+        pos_store.add_position("ETHUSDT", 1500.0, amount=1.0, side="SHORT")
         daemon = tad.TradeAlertDaemon(cfg, dry_run=True)
-        # Timestamp at 12:15:20 (inside 15m bucket, NOT at 1h start -> actually 1h bucket is 12:00:00,
-        # so first tick runs 1h bucket once; then at 12:30:20 ONLY 15m bucket runs, NOT 1h!)
+        # Timestamp at 12:15:20 -> first tick runs 1h misalignment once; 12:30:20 runs 15m again, NOT 1h!
+        # 1h trendline stop-loss notifications must NOT be triggered by the daemon.
         t_12_15 = 1_795_500_000 - (1_795_500_000 % 3600) + 920  # HH:15:20
         t_12_30 = t_12_15 + 900  # HH:30:20
         with patch.object(tad, "check_feature_1_resonance", return_value=[]), patch.object(
             tad, "check_feature_2_breakout", return_value=[]
         ) as mock_f2, patch.object(
+            tad, "check_feature_3_15m_reentry_warning", return_value=[]
+        ), patch.object(
+            tad, "check_position_trend_misalignment", return_value=[]
+        ) as mock_misalign, patch.object(
             tad, "check_feature_3_stop_loss", return_value=[]
-        ) as mock_f3, patch.object(
+        ) as mock_sl, patch.object(
+            tad, "fetch_ticker_prices", return_value={}
+        ), patch.object(
             tad, "check_feature_4_trailing_stops", return_value=[]
+        ), patch.object(
+            tad, "check_position_15m_ema10_pullback", return_value=[]
         ):
             daemon.run_iteration(now=t_12_15)
             self.assertEqual(mock_f2.call_count, 1)
-            self.assertEqual(mock_f3.call_count, 1)
+            self.assertEqual([c.args[2] for c in mock_misalign.call_args_list], ["15m", "1h"])
+            mock_sl.assert_not_called()
 
             daemon.run_iteration(now=t_12_30)
             self.assertEqual(mock_f2.call_count, 2)
-            self.assertEqual(mock_f3.call_count, 1)  # 1h risk did NOT re-run at :30!
+            self.assertEqual([c.args[2] for c in mock_misalign.call_args_list], ["15m", "1h", "15m"])
+            mock_sl.assert_not_called()
 
     def test_binance_sync_includes_short_and_locks_atr(self) -> None:
         client = MagicMock(spec=bc.BinanceFuturesClient)

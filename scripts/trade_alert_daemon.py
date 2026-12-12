@@ -535,14 +535,6 @@ def run_evaluation_cycle(
         status=f2_status,
         current_bucket=bucket_15m,
     )
-    sl_alerts = check_feature_3_stop_loss(
-        notifier,
-        pos_store,
-        layout_id,
-        candle_cache=candle_cache,
-        status=f3_status,
-        current_bucket=bucket_1h,
-    )
     trend_1h_alerts = check_position_trend_misalignment(
         notifier,
         pos_store,
@@ -584,7 +576,7 @@ def run_evaluation_cycle(
         "position_15m_ema10_pullback_alerts": len(ema10_pullback_alerts),
         "position_1m_ema_cross_tp_alerts": len(tp_1m_alerts),
         "position_1h_trend_alerts": len(trend_1h_alerts),
-        "feature_3_stop_loss_signals": len(sl_alerts),
+        "feature_3_stop_loss_signals": 0,
         "feature_3_had_error": bool(f3_status.get("had_error")),
         "feature_4_trailing_stop_events": len(ts_events),
         "watchlist_count": len(watchlist),
@@ -596,7 +588,7 @@ def run_evaluation_cycle(
     logger.info(
         f"✓ 评测完成: 五周期共振={len(res_alerts)}, 15m多空突破={len(bo_alerts)}, "
         f"15m风控(非同向={len(trend_15m_warns)}/破线硬止损={len(reentry_15m_warns)}/EMA10加仓={len(ema10_pullback_alerts)}), "
-        f"1h离场(非同向={len(trend_1h_alerts)}/破线={len(sl_alerts)}), "
+        f"1h离场(非同向={len(trend_1h_alerts)}), "
         f"ATR保本={len(ts_events)}, 币安同步={result['binance_synced']}"
     )
     return result
@@ -736,8 +728,6 @@ class TradeAlertDaemon:
                 if db_unchanged
                 else self.pos_store.get_open_positions(conn=ro_conn)
             )
-            has_pending_stop_loss = any("pending_stop_loss_candle" in p for p in open_positions)
-
             bucket_1m = int(now_ts // 60) * 60
             seconds_into_1m = now_ts - bucket_1m
             bucket_15m = int(now_ts // 900) * 900
@@ -844,23 +834,15 @@ class TradeAlertDaemon:
                         retry_only=True,
                     )
 
-            # --- 1h 整点收盘窗口：Feature 3 1h 破线止损 + 1h 趋势非同向强烈离场警报 ---
+            # --- 1h 整点收盘窗口：1h 趋势非同向离场警报 (已移除 1h 破线止损推送，破线统一以 15m 硬止损为准) ---
             f3_mutated = False
             if seconds_into_1h >= 10 and self.last_evaluated_1h_bucket != bucket_1h:
                 if self._eval_1h_bucket != bucket_1h:
-                    logger.info(f"🕐 进入 1h 整点收盘风控窗口 ({get_beijing_time_str(now_ts)})，启动 1h 破线止损与趋势离场校验...")
+                    logger.info(f"🕐 进入 1h 整点收盘风控窗口 ({get_beijing_time_str(now_ts)})，启动 1h 趋势非同向离场校验...")
                     self._eval_1h_bucket = bucket_1h
                     self._feature_retry_state["f3"] = {"done": False, "count": 0, "last_ts": 0.0}
 
                 def _run_1h_checks(st: dict[str, Any]) -> None:
-                    check_feature_3_stop_loss(
-                        self.notifier,
-                        self.pos_store,
-                        layout_id,
-                        candle_cache=candle_cache,
-                        status=st,
-                        current_bucket=bucket_1h,
-                    )
                     if open_positions:
                         check_position_trend_misalignment(
                             self.notifier,
@@ -875,34 +857,14 @@ class TradeAlertDaemon:
                 f3_ran = self._run_bucket_feature(
                     "f3",
                     "1h",
-                    "1h 破线止损与趋势离场校验",
+                    "1h 趋势离场校验",
                     now_ts,
                     _run_1h_checks,
                 )
                 f3_mutated = f3_ran
-                if not f3_ran and has_pending_stop_loss:
-                    check_feature_3_stop_loss(
-                        self.notifier,
-                        self.pos_store,
-                        layout_id,
-                        retry_only=True,
-                        candle_cache=candle_cache,
-                        current_bucket=bucket_1h,
-                    )
-                    f3_mutated = True
 
                 if self._feature_retry_state["f3"]["done"]:
                     self.last_evaluated_1h_bucket = bucket_1h
-            elif has_pending_stop_loss:
-                check_feature_3_stop_loss(
-                    self.notifier,
-                    self.pos_store,
-                    layout_id,
-                    retry_only=True,
-                    candle_cache=candle_cache,
-                    current_bucket=bucket_1h,
-                )
-                f3_mutated = True
 
             if ro_conn is self._shared_ro_conn and ro_conn is not None:
                 if f1_had_error:
@@ -958,7 +920,7 @@ class TradeAlertDaemon:
         )
         logger.info("   • 五周期共振信号 (4h/1h/15m/5m/1m, 不含 1d): 每 1m 收盘+6s 落库 (仅同标的同方向持仓推告警)")
         logger.info("   • 15m 突破入场 + 持仓 15m 破线硬止损 / 15m 非同向警戒: mm:00/15/30/45+10s")
-        logger.info("   • 1h 大周期双保险风控 (1h 破线止损 + 1h 非同向离场): 每小时整点 HH:00+10s")
+        logger.info("   • 1h 大周期趋势离场警报 (1h EMA 非同向): 每小时整点 HH:00+10s")
         logger.info("   • ATR 移动保本刷新周期: 每 10 秒")
         if self.binance_client.is_configured():
             logger.info("   • 币安实盘多空同步: 已开启 (LONG & SHORT 自动感知)")
