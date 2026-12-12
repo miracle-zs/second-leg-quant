@@ -258,6 +258,8 @@ class PositionStore(_SqliteStore):
                         p["stop_loss_notified"] = False
                         p["trend_15m_misaligned_notified"] = False
                         p["trend_1h_misaligned_notified"] = False
+                        p["trend_15m_aligned_seen"] = False
+                        p["trend_1h_aligned_seen"] = False
                         p["reentry_15m_notified_keys"] = []
                         for key in [k for k in p if k.startswith("pending_")] + ["trailing_stop_activated_at"]:
                             p.pop(key, None)

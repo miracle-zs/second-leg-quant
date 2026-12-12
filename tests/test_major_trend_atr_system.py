@@ -915,12 +915,16 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
                 return _make_ohlc_bars(closes, start_ts=bucket - len(closes) * step, step_sec=step)
             return _fetch
 
-        # 1. Aligned (15m BEAR for SHORT) -> 0 alerts
+        # 1. Aligned (15m & 1h BEAR for SHORT) -> 0 alerts, arms both intervals
         with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
             res0 = arc.check_position_trend_misalignment(
                 self.notifier, pos_store, "15m", now_ts=base_ts + 20, candle_fetcher=make_fetcher(base_ts + 20)
             )
+            res0_1h = arc.check_position_trend_misalignment(
+                self.notifier, pos_store, "1h", now_ts=base_ts + 20, candle_fetcher=make_fetcher(base_ts + 20)
+            )
         self.assertEqual(res0, [])
+        self.assertEqual(res0_1h, [])
         mock_send.assert_not_called()
 
         # 2. 15m turns NEUTRAL -> fires 15m warning once
@@ -963,6 +967,89 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
             )
         self.assertEqual(len(res_1h), 1)
         self.assertIn("1h 趋势非同向离场警报", mock_send.call_args[0][0])
+
+    def test_position_trend_misalignment_requires_prior_alignment(self) -> None:
+        pos_store = tad.PositionStore(self.db_path)
+        base_ts = 1_796_544_000.0
+        # 1. Opened when 15m/1h were NEUTRAL -> must NOT alert while still unaligned (NEUTRAL or opposite)
+        pos_store.add_position(
+            "BTCUSDT",
+            47624.0,
+            amount=0.1,
+            side="SHORT",
+            entry_time=config.get_beijing_time_str(base_ts - 200),
+        )
+        flat_closes = [47650.0] * 40
+        bull_closes = [47000.0 + i * 20.0 for i in range(40)]
+        bear_closes = [48000.0 - i * 20.0 for i in range(40)]
+        series = {"NEUTRAL": flat_closes, "BULL": bull_closes, "BEAR": bear_closes}
+        cur_dir = {"15m": "NEUTRAL", "1h": "BULL"}
+
+        def make_fetcher(now_val: float):
+            def _fetch(_sym: str, iv: str, _lim: int):
+                step = 900 if iv == "15m" else 3600
+                bucket = int(now_val // step) * step
+                closes = series[cur_dir[iv]]
+                return _make_ohlc_bars(closes, start_ts=bucket - len(closes) * step, step_sec=step)
+            return _fetch
+
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res_n = arc.check_position_trend_misalignment(
+                self.notifier, pos_store, "15m", now_ts=base_ts + 20, candle_fetcher=make_fetcher(base_ts + 20)
+            )
+            res_1h_b = arc.check_position_trend_misalignment(
+                self.notifier, pos_store, "1h", now_ts=base_ts + 20, candle_fetcher=make_fetcher(base_ts + 20)
+            )
+            cur_dir["15m"] = "BULL"
+            res_b = arc.check_position_trend_misalignment(
+                self.notifier, pos_store, "15m", now_ts=base_ts + 920, candle_fetcher=make_fetcher(base_ts + 920)
+            )
+        self.assertEqual(res_n, [])
+        self.assertEqual(res_1h_b, [])
+        self.assertEqual(res_b, [])
+        mock_send.assert_not_called()
+        btc_pos = [p for p in pos_store.get_open_positions() if p["symbol"] == "BTCUSDT"][0]
+        self.assertFalse(btc_pos.get("trend_15m_aligned_seen", False))
+
+        # 2. Once BTCUSDT reaches BEAR alignment, breaking back to NEUTRAL WILL alert
+        cur_dir["15m"] = "BEAR"
+        arc.check_position_trend_misalignment(
+            self.notifier, pos_store, "15m", now_ts=base_ts + 1820, candle_fetcher=make_fetcher(base_ts + 1820)
+        )
+        btc_pos = [p for p in pos_store.get_open_positions() if p["symbol"] == "BTCUSDT"][0]
+        self.assertTrue(btc_pos.get("trend_15m_aligned_seen"))
+
+        cur_dir["15m"] = "NEUTRAL"
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res_break = arc.check_position_trend_misalignment(
+                self.notifier, pos_store, "15m", now_ts=base_ts + 2720, candle_fetcher=make_fetcher(base_ts + 2720)
+            )
+        self.assertEqual(len(res_break), 1)
+        self.assertIn("BTCUSDT [SHORT]", mock_send.call_args[0][0])
+
+        # 3. Position opened when entry closed bar (close_time <= entry_ts) WAS BEAR, then broke on first check -> alerts!
+        pos_store.add_position(
+            "ETHUSDT",
+            1460.0,
+            amount=1.0,
+            side="SHORT",
+            entry_time=config.get_beijing_time_str(base_ts - 200),
+        )
+        # 39 declining BEAR bars + final bounce bar closing at base_ts - 1 (NEUTRAL/BULL)
+        eth_closes = [1500.0 - i * 1.5 for i in range(39)] + [1510.0]
+        eth_bars = _make_ohlc_bars(eth_closes, start_ts=int(base_ts) - len(eth_closes) * 900, step_sec=900)
+
+        def fetch_eth_or_btc(sym: str, iv: str, lim: int):
+            if sym == "ETHUSDT":
+                return eth_bars
+            return make_fetcher(base_ts + 20)(sym, iv, lim)
+
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res_entry_aligned = arc.check_position_trend_misalignment(
+                self.notifier, pos_store, "15m", now_ts=base_ts + 20, candle_fetcher=fetch_eth_or_btc
+            )
+        self.assertEqual([ev["symbol"] for ev in res_entry_aligned], ["ETHUSDT"])
+        mock_send.assert_called_once()
 
     def test_position_15m_reentry_warning_strict_crossover_and_no_false_positive(self) -> None:
         now_t = 1_796_544_000

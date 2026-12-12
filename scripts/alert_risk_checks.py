@@ -42,6 +42,7 @@ from config import (  # noqa: E402
 import db_store  # noqa: E402
 from http_client import HttpError  # noqa: E402
 import scan_second_leg_pool as scanner  # noqa: E402
+from trade_enrichment import parse_to_timestamp  # noqa: E402
 import tv_trendline_engine as tve  # noqa: E402
 from tv_trendline_engine import (  # noqa: E402
     calculate_log_resistance,
@@ -119,6 +120,91 @@ def _round_stop_price(raw_price: float) -> float:
     return rounded if rounded > 0 else float(f"{raw_price:.8g}")
 
 
+def _get_cached_tf_trend_entry(
+    sym: str,
+    interval: str,
+    step_sec: int,
+    bucket_ts: int,
+    cache: dict[tuple[str, str], dict[str, Any]],
+    fetch_candles: Callable[[str, str, int], Sequence[Mapping[str, Any]]],
+    *,
+    error_label: str,
+    empty_warn: Optional[str] = None,
+    status: Optional[Dict[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
+    """按周期桶缓存拉取并评估单币单周期 EMA(5/10) 趋势结果及逐根历史方向序列。"""
+    cache_key = (sym, interval)
+    cached = cache.get(cache_key)
+    if cached is not None and cached["bucket"] == bucket_ts:
+        return cached
+    try:
+        bars = fetch_candles(sym, interval, _FIVE_TF_KLINE_LIMIT)
+    except (BinanceAPIError, HttpError, TimeoutError, OSError) as e:
+        logger.warning(f"{error_label}: {e}")
+        if status is not None:
+            status["had_error"] = True
+        return None
+    if not bars:
+        if empty_warn:
+            logger.warning(empty_warn)
+        if status is not None:
+            status["had_error"] = True
+        return None
+
+    series = scanner.evaluate_timeframe_trend_series(
+        bars, fast=5, slow=10, neutral_band_pct=0.03
+    )
+    direction, ema5, ema10, spread_pct = series[-1]
+    last_bar = bars[-1]
+    open_time = int(last_bar["open_time"])
+    close_time = int(last_bar["close_time"])
+    candle_time = str(last_bar.get("candle_time") or get_beijing_time_str(open_time)[:16])
+    entry: dict[str, Any] = {
+        "bucket": bucket_ts,
+        "direction": direction,
+        "ema5": ema5,
+        "ema10": ema10,
+        "spread_pct": spread_pct,
+        "close": float(last_bar["close"]),
+        "open_time": open_time,
+        "close_time": close_time,
+        "candle_time": candle_time,
+        "bar_trends": [(int(bar["close_time"]), step[0]) for bar, step in zip(bars, series)],
+    }
+    # Only freeze into this bucket's cache once Binance has published this bucket's closed bar.
+    if open_time >= bucket_ts - step_sec:
+        cache[cache_key] = entry
+    return entry
+
+
+def _was_position_aligned_since_entry(
+    pos: Mapping[str, Any],
+    tf_info: Mapping[str, Any],
+    expected_dir: str,
+    step_sec: int,
+) -> bool:
+    """判断持仓在开仓时刻（最近已收盘K线）或开仓后已收盘K线中是否曾与目标方向同向。"""
+    entry_ts = parse_to_timestamp(pos.get("entry_time"))
+    if entry_ts is None:
+        return False
+    bar_trends = tf_info["bar_trends"]
+    if not bar_trends:
+        return False
+    last_close_time = int(bar_trends[-1][0])
+    if entry_ts > last_close_time + step_sec:
+        return False
+    entry_bar_dir: Optional[str] = None
+    saw_aligned_after_entry = False
+    for ct, b_dir in bar_trends:
+        ct_int = int(ct)
+        norm_dir = str(b_dir).upper()
+        if ct_int <= entry_ts:
+            entry_bar_dir = norm_dir
+        elif ct_int < last_close_time and norm_dir == expected_dir:
+            saw_aligned_after_entry = True
+    return entry_bar_dir == expected_dir or saw_aligned_after_entry
+
+
 def check_feature_1_resonance(
     notifier: ServerChanNotifier,
     state_store: ResonanceStateStore,
@@ -175,49 +261,21 @@ def check_feature_1_resonance(
 
         for interval, step_sec in _FIVE_TF_RESONANCE_SPECS:
             bucket_ts = int(eval_ts // step_sec) * step_sec
-            cache_key = (sym, interval)
-            cached = cache.get(cache_key)
-            if cached is not None and cached["bucket"] == bucket_ts:
-                entry = cached
-            else:
-                try:
-                    bars = fetch_candles(sym, interval, _FIVE_TF_KLINE_LIMIT)
-                except (BinanceAPIError, HttpError, TimeoutError, OSError) as e:
-                    logger.warning(f"五周期共振拉取 {sym} ({interval}) K线失败: {e}")
-                    symbol_failed = True
-                    any_fetch_error = True
-                    if status is not None:
-                        status["had_error"] = True
-                    break
-                if not bars:
-                    logger.warning(f"五周期共振 {sym} ({interval}) 返回空 K线列表，跳过本轮判断")
-                    symbol_failed = True
-                    any_fetch_error = True
-                    if status is not None:
-                        status["had_error"] = True
-                    break
-                direction, ema5, ema10, spread_pct = scanner.evaluate_timeframe_trend(
-                    bars, fast=5, slow=10, neutral_band_pct=0.03
-                )
-                last_bar = bars[-1]
-                close_val = float(last_bar["close"])
-                open_time = int(last_bar["open_time"])
-                close_time = int(last_bar["close_time"])
-                candle_time = str(last_bar.get("candle_time") or get_beijing_time_str(open_time)[:16])
-                entry = {
-                    "bucket": bucket_ts,
-                    "direction": direction,
-                    "ema5": ema5,
-                    "ema10": ema10,
-                    "spread_pct": spread_pct,
-                    "close": close_val,
-                    "open_time": open_time,
-                    "close_time": close_time,
-                    "candle_time": candle_time,
-                }
-                # Only freeze into this bucket's cache once Binance has published this bucket's closed bar.
-                if open_time >= bucket_ts - step_sec:
-                    cache[cache_key] = entry
+            entry = _get_cached_tf_trend_entry(
+                sym,
+                interval,
+                step_sec,
+                bucket_ts,
+                cache,
+                fetch_candles,
+                error_label=f"五周期共振拉取 {sym} ({interval}) K线失败",
+                empty_warn=f"五周期共振 {sym} ({interval}) 返回空 K线列表，跳过本轮判断",
+                status=status,
+            )
+            if entry is None:
+                symbol_failed = True
+                any_fetch_error = True
+                break
 
             tf_results[interval] = entry
             direction = entry["direction"]
@@ -1014,6 +1072,7 @@ def check_position_trend_misalignment(
     """
     信号 A 对称持仓风控（15m / 1h 趋势非同向预警）:
     针对活跃持仓校验对应周期已收盘 EMA(5/10) 趋势方向是否与持仓方向一致（LONG 需 BULL / SHORT 需 BEAR）：
+    - 仅对开仓时已同向（或开仓后曾确认同向）、之后才被破坏的仓位发出提醒；若开仓后始终尚未进入同向（例如左侧破位初期均线未及交叉），保持静默，待其真正走成同向后再监控。
     - 15m 非同向 → 发送「⚠️ 15m 趋势非同向提醒」（短线转弱，提示减仓/警惕）
     - 1h 非同向 → 发送「🚨 1h 趋势非同向强烈离场警报」（核心结构破坏，提示离场）
     采用边缘去重：每次破坏同向仅推送一次；一旦重新恢复同向自动重置，再次破坏时重新提醒。
@@ -1027,6 +1086,7 @@ def check_position_trend_misalignment(
 
     step_sec = 900 if interval == "15m" else 3600
     flag_key = "trend_15m_misaligned_notified" if interval == "15m" else "trend_1h_misaligned_notified"
+    aligned_key = "trend_15m_aligned_seen" if interval == "15m" else "trend_1h_aligned_seen"
     eval_ts = float(now_ts) if now_ts is not None else time.time()
     bucket_ts = int(eval_ts // step_sec) * step_sec
     cache = tf_trend_cache if tf_trend_cache is not None else {}
@@ -1041,42 +1101,20 @@ def check_position_trend_misalignment(
         sym = normalize_futures_symbol(pos["symbol"])
         if not sym or sym in trend_by_sym:
             continue
-        cache_key = (sym, interval)
-        cached = cache.get(cache_key)
-        if cached is not None and cached["bucket"] == bucket_ts:
-            trend_by_sym[sym] = cached
-            continue
-        try:
-            bars = fetch_candles(sym, interval, _FIVE_TF_KLINE_LIMIT)
-        except (BinanceAPIError, HttpError, TimeoutError, OSError) as e:
-            logger.warning(f"持仓 {interval} 趋势风控拉取 {sym} K线失败: {e}")
-            if status is not None:
-                status["had_error"] = True
-            continue
-        if not bars:
-            if status is not None:
-                status["had_error"] = True
-            continue
-        direction, ema5, ema10, spread_pct = scanner.evaluate_timeframe_trend(
-            bars, fast=5, slow=10, neutral_band_pct=0.03
+        entry = _get_cached_tf_trend_entry(
+            sym,
+            interval,
+            step_sec,
+            bucket_ts,
+            cache,
+            fetch_candles,
+            error_label=f"持仓 {interval} 趋势风控拉取 {sym} K线失败",
+            status=status,
         )
-        last_bar = bars[-1]
-        open_time = int(last_bar["open_time"])
-        close_time = int(last_bar["close_time"])
-        entry = {
-            "bucket": bucket_ts,
-            "direction": direction,
-            "ema5": ema5,
-            "ema10": ema10,
-            "spread_pct": spread_pct,
-            "close": float(last_bar["close"]),
-            "open_time": open_time,
-            "close_time": close_time,
-        }
-        if open_time >= bucket_ts - step_sec:
-            cache[cache_key] = entry
-        trend_by_sym[sym] = entry
+        if entry is not None:
+            trend_by_sym[sym] = entry
 
+    newly_aligned_keys: set[tuple[str, str]] = set()
     recovered_keys: set[tuple[str, str]] = set()
     pending_alerts: list[tuple[tuple[str, str], str, str, dict[str, Any]]] = []
     dir_cn_map = {"BULL": "多头", "BEAR": "空头", "NEUTRAL": "震荡中性"}
@@ -1092,11 +1130,19 @@ def check_position_trend_misalignment(
         expected_dir = "BULL" if side == "LONG" else "BEAR"
         actual_dir = str(tf_info["direction"]).upper()
         already_notified = bool(pos.get(flag_key, False))
+        already_aligned = bool(pos.get(aligned_key, False))
 
         if actual_dir == expected_dir:
+            if not already_aligned:
+                newly_aligned_keys.add(pos_key)
             if already_notified:
                 recovered_keys.add(pos_key)
             continue
+
+        if not already_aligned:
+            if not _was_position_aligned_since_entry(pos, tf_info, expected_dir, step_sec):
+                continue
+            newly_aligned_keys.add(pos_key)
 
         if already_notified:
             continue
@@ -1146,11 +1192,14 @@ def check_position_trend_misalignment(
         elif status is not None:
             status["had_error"] = True
 
-    if recovered_keys or notified_keys:
+    if newly_aligned_keys or recovered_keys or notified_keys:
         with pos_store.transaction():
             changed = False
             for p in pos_store.get_open_positions():
                 p_key = (normalize_futures_symbol(p["symbol"]), normalize_position_side(p.get("side")))
+                if p_key in newly_aligned_keys and not bool(p.get(aligned_key, False)):
+                    p[aligned_key] = True
+                    changed = True
                 if p_key in notified_keys:
                     p[flag_key] = True
                     changed = True
@@ -1881,36 +1930,17 @@ def check_position_15m_ema10_pullback(
         sym = normalize_futures_symbol(pos["symbol"])
         if not sym or sym in trend_by_sym:
             continue
-        cache_key = (sym, "15m")
-        cached = cache.get(cache_key)
-        if cached is not None and cached.get("bucket") == bucket_15m:
-            trend_by_sym[sym] = cached
-            continue
-        try:
-            bars = fetch_candles(sym, "15m", _FIVE_TF_KLINE_LIMIT)
-        except (BinanceAPIError, HttpError, TimeoutError, OSError) as e:
-            logger.warning(f"15m EMA10 回踩检测拉取 {sym} K线失败: {e}")
-            continue
-        if not bars:
-            continue
-        direction, ema5, ema10, spread_pct = scanner.evaluate_timeframe_trend(
-            bars, fast=5, slow=10, neutral_band_pct=0.03
+        entry = _get_cached_tf_trend_entry(
+            sym,
+            "15m",
+            900,
+            bucket_15m,
+            cache,
+            fetch_candles,
+            error_label=f"15m EMA10 回踩检测拉取 {sym} K线失败",
         )
-        last_bar = bars[-1]
-        open_time = int(last_bar["open_time"])
-        entry = {
-            "bucket": bucket_15m,
-            "direction": direction,
-            "ema5": ema5,
-            "ema10": ema10,
-            "spread_pct": spread_pct,
-            "close": float(last_bar["close"]),
-            "open_time": open_time,
-            "close_time": int(last_bar["close_time"]),
-        }
-        if open_time >= bucket_15m - 900:
-            cache[cache_key] = entry
-        trend_by_sym[sym] = entry
+        if entry is not None:
+            trend_by_sym[sym] = entry
 
     if not trend_by_sym:
         return []
