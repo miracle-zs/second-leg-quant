@@ -70,6 +70,7 @@ _EMA10_PULLBACK_TOUCH_TOLERANCE = 0.0005  # 允许进入 live 15m EMA10 ±0.05% 
 _EMA10_PULLBACK_MAX_OVERSHOOT = 0.01      # 超过 EMA10 逾 1.0% 视为已深度跌破/涨穿，不再提示回踩加仓
 _EMA10_PULLBACK_MIN_PREV_CLOSE_SIDE = -0.001
 _EMA10_PULLBACK_COOLDOWN_SEC = 1800       # 同持仓至少间隔 30 分钟 (2 根 15m K 线) 再报下一次回踩加仓
+_SCALE_IN_MIN_PROFIT_PCT = 1.0            # 加仓提醒门槛：现价较上一次开仓价浮盈须 >= 1.0%
 
 
 def _get_candle_executor() -> ThreadPoolExecutor:
@@ -118,6 +119,21 @@ def _load_candidate_pool(database: Path) -> Optional[list[dict[str, Any]]]:
 def _round_stop_price(raw_price: float) -> float:
     rounded = round(raw_price, 8)
     return rounded if rounded > 0 else float(f"{raw_price:.8g}")
+
+
+def _compute_last_entry_profit_pct(
+    pos: Mapping[str, Any],
+    curr_price: float,
+    side: str,
+) -> tuple[float, float]:
+    """计算当前价格相对上一次开/加仓价的原始价格浮盈百分比 `(ref_entry_price, profit_pct)`。"""
+    raw_last = _parse_optional_finite_float(pos.get("last_entry_price"))
+    entry_price = float(pos["entry_price"])
+    ref_price = raw_last if (raw_last is not None and raw_last > 0) else entry_price
+    if ref_price <= 0:
+        return ref_price, 0.0
+    dir_sign = 1.0 if side == "LONG" else -1.0
+    return ref_price, ((curr_price - ref_price) * dir_sign / ref_price) * 100.0
 
 
 def _get_cached_tf_trend_entry(
@@ -384,11 +400,11 @@ def check_feature_1_resonance(
         if open_positions is not None
         else (db_store.load_open_positions(db_target) if db_target.exists() else [])
     )
-    active_position_keys: set[tuple[str, str]] = set()
+    active_positions_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     for pos in resolved_positions:
         pos_sym = normalize_futures_symbol(str(pos.get("symbol") or ""))
         if pos_sym:
-            active_position_keys.add((pos_sym, normalize_position_side(pos.get("side"))))
+            active_positions_by_key[(pos_sym, normalize_position_side(pos.get("side")))] = dict(pos)
 
     snapshot_by_sym: dict[str, dict[str, Any]] = {}
     if db_target.exists():
@@ -430,9 +446,21 @@ def check_feature_1_resonance(
             "tv_link": tv_15m_link,
         }
 
-        if (sym, curr_state) not in active_position_keys:
+        matched_pos = active_positions_by_key.get((sym, curr_state))
+        if matched_pos is None:
             recorded_items.append((sym, curr_state, now_str, tv_15m_link, event))
             logger.info(f"📊 五周期共振已记录 (无同向持仓，静音不推告警): {sym} [{curr_state}] @ {price_str}")
+            continue
+
+        last_entry_price, last_entry_pnl_pct = _compute_last_entry_profit_pct(
+            matched_pos, float(bar_1m["close"]), curr_state
+        )
+        if last_entry_pnl_pct < _SCALE_IN_MIN_PROFIT_PCT:
+            recorded_items.append((sym, curr_state, now_str, tv_15m_link, event))
+            logger.info(
+                f"📊 五周期共振已记录 (距上次开仓浮盈 {last_entry_pnl_pct:+.2f}% < +{_SCALE_IN_MIN_PROFIT_PCT:.1f}%，静音不推告警): "
+                f"{sym} [{curr_state}] @ {price_str} (上次开仓 ${format_alert_price(last_entry_price)})"
+            )
             continue
 
         snap = snapshot_by_sym.get(sym, {})
@@ -2008,6 +2036,14 @@ def check_position_15m_ema10_pullback(
         if not (-_EMA10_PULLBACK_MAX_OVERSHOOT <= dist_signed <= _EMA10_PULLBACK_TOUCH_TOLERANCE):
             continue
 
+        last_entry_price, last_entry_pnl_pct = _compute_last_entry_profit_pct(pos, curr_price, side)
+        if last_entry_pnl_pct < _SCALE_IN_MIN_PROFIT_PCT:
+            logger.debug(
+                f"⏭️ 跳过 {sym} [{side}] 15m EMA10 加仓提醒: 距上次开仓(${format_alert_price(last_entry_price)}) "
+                f"浮盈 {last_entry_pnl_pct:+.2f}% < +{_SCALE_IN_MIN_PROFIT_PCT:.1f}%"
+            )
+            continue
+
         entry_price = float(pos["entry_price"])
         pnl_pct = ((curr_price - entry_price) * dir_sign / entry_price) * 100.0 if entry_price > 0 else 0.0
         dist_raw_pct = ((curr_price - live_ema10) / live_ema10) * 100.0
@@ -2017,7 +2053,7 @@ def check_position_15m_ema10_pullback(
 
         title = f"⚡ 【15m 触及 EMA10 加仓】{sym} [{side}] @ ${format_alert_price(curr_price)}"
         desp = f"""- **现价 / EMA10 / EMA5**: `${format_alert_price(curr_price)}` / `${format_alert_price(live_ema10)}` / `${format_alert_price(live_ema5)}` (`{dist_raw_pct:+.2f}%`)
-- **均价 / 浮盈**: `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`) · 第 `{add_count_next}` 次
+- **上次开仓 / 均价**: `${format_alert_price(last_entry_price)}` (`{last_entry_pnl_pct:+.2f}%`) / `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`) · 第 `{add_count_next}` 次
 - **时间**: {get_beijing_time_str(eval_ts)}
 
 [15m 图表]({tv_15m_link}) · [1h 图表]({tv_1h_link})

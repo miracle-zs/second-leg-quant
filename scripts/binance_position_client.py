@@ -358,6 +358,7 @@ def sync_binance_positions(
                 pos_store.add_position(
                     symbol=sym,
                     entry_price=entry_val,
+                    last_entry_price=entry_val,
                     amount=b_pos["amount"],
                     trendline=matched_trendline,
                     notes=notes,
@@ -426,7 +427,30 @@ def sync_binance_positions(
                 dirty = True
 
             if amount_changed:
+                if new_amount > old_amount:
+                    added_qty = new_amount - old_amount
+                    inferred_add = (
+                        (new_entry * new_amount - old_entry * old_amount) / added_qty
+                        if (old_amount > 0 and old_entry > 0 and new_entry > 0)
+                        else new_entry
+                    )
+                    if not entry_changed:
+                        last_entry_val = new_entry
+                    elif math.isfinite(inferred_add) and (new_entry * 0.5) <= inferred_add <= (new_entry * 2.0):
+                        last_entry_val = round(inferred_add, 8)
+                    else:
+                        last_entry_val = new_entry
+                    local_p["last_entry_price"] = last_entry_val
+                    logger.info(
+                        "➕ [币安实盘自动同步] 监测到 %s [%s] 加仓 (%s -> %s)，记录上次开仓价: %s",
+                        sym, side, old_amount, new_amount, last_entry_val,
+                    )
+                elif local_p.get("last_entry_price") is None and new_entry > 0:
+                    local_p["last_entry_price"] = new_entry
                 local_p["amount"] = b_pos["amount"]
+                dirty = True
+            elif local_p.get("last_entry_price") is None and new_entry > 0:
+                local_p["last_entry_price"] = new_entry
                 dirty = True
 
             # Reconcile trendline: match if missing, upgrade 15m -> 1h, or refresh edited/dragged coordinates

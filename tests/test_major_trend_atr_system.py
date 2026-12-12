@@ -483,6 +483,73 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(enriched[0]["trailing_activation_pct"], 2.4)
         self.assertEqual(enriched[0]["trailing_lock_pct"], 0.48)
 
+    def test_binance_sync_tracks_last_entry_price_across_scale_in_and_partial_tp(self) -> None:
+        client = MagicMock()
+        client.is_configured.return_value = True
+        pos_store = tad.PositionStore(self.db_path)
+
+        # 1. Initial open: 0.1 BTC @ 47700 -> last_entry_price == 47700
+        client.get_active_positions.return_value = [
+            {
+                "symbol": "BTCUSDT",
+                "side": "LONG",
+                "amount": 0.1,
+                "signed_amount": 0.1,
+                "entry_price": 47700.0,
+                "mark_price": 47800.0,
+                "unrealized_pnl": 10.0,
+                "leverage": 10,
+                "position_side": "LONG",
+            }
+        ]
+        bpc.sync_binance_positions(
+            client, pos_store, load_drawings=lambda _lid: {}, atr_fetcher=lambda _sym: (500.0, 1.0)
+        )
+        p1 = pos_store.get_open_positions()[0]
+        self.assertAlmostEqual(p1["last_entry_price"], 47700.0, places=6)
+
+        # 2. Scale-in (+0.1 @ 48100 -> total 0.2, blended 47900) -> last_entry_price becomes 48100
+        client.get_active_positions.return_value = [
+            {
+                "symbol": "BTCUSDT",
+                "side": "LONG",
+                "amount": 0.2,
+                "signed_amount": 0.2,
+                "entry_price": 47900.0,
+                "mark_price": 48150.0,
+                "unrealized_pnl": 50.0,
+                "leverage": 10,
+                "position_side": "LONG",
+            }
+        ]
+        bpc.sync_binance_positions(
+            client, pos_store, load_drawings=lambda _lid: {}, atr_fetcher=lambda _sym: (500.0, 1.0)
+        )
+        p2 = pos_store.get_open_positions()[0]
+        self.assertAlmostEqual(p2["entry_price"], 47900.0, places=6)
+        self.assertAlmostEqual(p2["last_entry_price"], 48100.0, places=6)
+
+        # 3. Partial take-profit (0.2 -> 0.1, entry_price 47900) -> last_entry_price must remain 48100!
+        client.get_active_positions.return_value = [
+            {
+                "symbol": "BTCUSDT",
+                "side": "LONG",
+                "amount": 0.1,
+                "signed_amount": 0.1,
+                "entry_price": 47900.0,
+                "mark_price": 48300.0,
+                "unrealized_pnl": 40.0,
+                "leverage": 10,
+                "position_side": "LONG",
+            }
+        ]
+        bpc.sync_binance_positions(
+            client, pos_store, load_drawings=lambda _lid: {}, atr_fetcher=lambda _sym: (500.0, 1.0)
+        )
+        p3 = pos_store.get_open_positions()[0]
+        self.assertEqual(p3["amount"], 0.1)
+        self.assertAlmostEqual(p3["last_entry_price"], 48100.0, places=6)
+
     def test_position_trendline_defense_side_filter_and_drag_refresh(self) -> None:
         now_t = 1_796_520_000
         # Old steep descending 15m line projecting far below SHORT entry ($827.56) -> ~$716
@@ -693,8 +760,32 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(state_store.data["five_tf_resonance_state"]["BTCUSDT"], "NONE")
 
         # 4. Minute 8 (+430s): BTCUSDT 1m flips back to BULL with matching BTCUSDT LONG open position -> zero cooldown!
-        #    First simulate send_alert failure (must NOT advance state), then succeed on retry.
-        pos_store.add_position("BTCUSDT", 95000.0, amount=0.05, side="LONG")
+        #    First verify < 1% profit since last_entry_price suppresses alert (still records signal_events & state),
+        #    then simulate send_alert failure (must NOT advance state), then succeed on retry when profit >= 1%.
+        pos_store.add_position("BTCUSDT", 140.0, amount=0.05, side="LONG", last_entry_price=146.0)
+        current_dirs["BTCUSDT"]["1m"] = "BULL"
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            alerts_sub_1pct = arc.check_feature_1_resonance(
+                self.notifier,
+                state_store,
+                watchlist=["BTCUSDT", "ETHUSDT"],
+                now_ts=base_ts + 430,
+                candle_fetcher=make_fetcher(base_ts + 430),
+            )
+        self.assertEqual(alerts_sub_1pct, [])
+        mock_send.assert_not_called()
+        self.assertEqual(state_store.data["five_tf_resonance_state"]["BTCUSDT"], "LONG")
+
+        # Break BTCUSDT back to NONE, update last_entry_price so +4.86% >= 1%, then re-enter BULL
+        current_dirs["BTCUSDT"]["1m"] = "NEUTRAL"
+        arc.check_feature_1_resonance(
+            self.notifier,
+            state_store,
+            watchlist=["BTCUSDT", "ETHUSDT"],
+            now_ts=base_ts + 490,
+            candle_fetcher=make_fetcher(base_ts + 490),
+        )
+        pos_store.add_position("BTCUSDT", 140.0, amount=0.05, side="LONG", last_entry_price=140.0)
         current_dirs["BTCUSDT"]["1m"] = "BULL"
         f1_status: dict[str, object] = {}
         with patch.object(self.notifier, "send_alert", return_value=False):
@@ -702,8 +793,8 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
                 self.notifier,
                 state_store,
                 watchlist=["BTCUSDT", "ETHUSDT"],
-                now_ts=base_ts + 430,
-                candle_fetcher=make_fetcher(base_ts + 430),
+                now_ts=base_ts + 550,
+                candle_fetcher=make_fetcher(base_ts + 550),
                 status=f1_status,
             )
         self.assertEqual(alerts_fail, [])
@@ -715,15 +806,15 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
                 self.notifier,
                 state_store,
                 watchlist=["BTCUSDT", "ETHUSDT"],
-                now_ts=base_ts + 490,
-                candle_fetcher=make_fetcher(base_ts + 490),
+                now_ts=base_ts + 610,
+                candle_fetcher=make_fetcher(base_ts + 610),
             )
         self.assertEqual(len(alerts_m4), 1)
         self.assertEqual(alerts_m4[0]["symbol"], "BTCUSDT")
         self.assertEqual(alerts_m4[0]["direction"], "LONG")
         self.assertIn("五周期多头共振", mock_send.call_args[0][0])
 
-        # Verify ALL 4 edge-triggered 5-TF resonance events (both silent & pushed) were recorded to SQLite signal_events
+        # Verify ALL 5 edge-triggered 5-TF resonance events (both silent & pushed) were recorded to SQLite signal_events
         saved_sigs = db_store.load_signal_events(self.db_path)
         self.assertEqual(
             [(s["symbol"], s["direction"], s["signal_type"]) for s in saved_sigs],
@@ -731,6 +822,7 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
                 ("ETHUSDT", "SHORT", "FIVE_TF_RESONANCE"),
                 ("ETHUSDT", "SHORT", "FIVE_TF_RESONANCE"),
                 ("ETHUSDT", "SHORT", "FIVE_TF_RESONANCE"),
+                ("BTCUSDT", "LONG", "FIVE_TF_RESONANCE"),
                 ("BTCUSDT", "LONG", "FIVE_TF_RESONANCE"),
             ],
         )
@@ -825,7 +917,7 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
                 tf_trend_cache=tf_cache,
                 candle_fetcher=make_fetcher(base_ts + 10),
                 cold_start=False,
-                open_positions=[{"symbol": "ZECUSDT", "side": "LONG"}],
+                open_positions=[{"symbol": "ZECUSDT", "side": "LONG", "entry_price": 140.0}],
             )
         self.assertEqual([a["symbol"] for a in alerts1], ["ZECUSDT"])
         snaps = state_store.data["five_tf_snapshots"]
@@ -1110,8 +1202,8 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         base_ts = 1_796_544_000.0
         bucket_15m = int(base_ts // 900) * 900
         pos_store = tad.PositionStore(self.db_path)
-        pos_store.add_position("BTCUSDT", 48200.0, amount=0.2, side="LONG")
-        pos_store.add_position("ETHUSDT", 1500.0, amount=2.0, side="SHORT")
+        pos_store.add_position("BTCUSDT", 47000.0, amount=0.2, side="LONG")
+        pos_store.add_position("ETHUSDT", 1560.0, amount=2.0, side="SHORT")
 
         bull_bars = _make_ohlc_bars(
             [47000.0 + i * 40.0 for i in range(30)],
@@ -1210,6 +1302,25 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(len(res_second), 1)
         self.assertEqual(res_second[0]["symbol"], "ETHUSDT")
         self.assertEqual(res_second[0]["pullback_count"], 2)
+
+        # 5. If scaled in recently so profit since last_entry_price < 1% (even though blended entry_price >= 1%), suppress alert!
+        later_ts = base_ts + 3700.0
+        with pos_store.transaction():
+            for p in pos_store.get_open_positions():
+                if p["symbol"] == "ETHUSDT":
+                    p["last_entry_price"] = eth_ema10 * 1.005  # Only +0.5% profit from last add-in (< +1.0%)
+            pos_store.save()
+        with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
+            res_sub_1pct = arc.check_position_15m_ema10_pullback(
+                self.notifier,
+                pos_store,
+                now_ts=later_ts,
+                tf_trend_cache={},
+                price_cache={"BTCUSDT": btc_ema10, "ETHUSDT": eth_ema10},
+                candle_fetcher=_fetch,
+            )
+        self.assertEqual(res_sub_1pct, [])
+        mock_send.assert_not_called()
 
     def test_position_1m_ema_cross_take_profit_arms_triggers_and_resets(self) -> None:
         base_ts = 1_796_544_000

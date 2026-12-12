@@ -260,6 +260,7 @@ class PositionStore(_SqliteStore):
                         p["trend_1h_misaligned_notified"] = False
                         p["trend_15m_aligned_seen"] = False
                         p["trend_1h_aligned_seen"] = False
+                        p["last_entry_price"] = entry_val
                         p["reentry_15m_notified_keys"] = []
                         for key in [k for k in p if k.startswith("pending_")] + ["trailing_stop_activated_at"]:
                             p.pop(key, None)
@@ -279,6 +280,7 @@ class PositionStore(_SqliteStore):
                 "symbol": sym,
                 "side": norm_side,
                 "entry_price": entry_val,
+                "last_entry_price": entry_val,
                 "amount": float(amount),
                 "entry_time": get_beijing_time_str(),
                 "highest_price": entry_val,
