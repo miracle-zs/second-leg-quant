@@ -2,7 +2,7 @@
 """
 主流趋势双向观察池扫描引擎 (Watchlist Multi-Timeframe & ATR Smoothness Engine)
 ==============================================================================
-专注高流动性核心标的（默认 BTCUSDT / ETHUSDT / ZECUSDT，通过 WATCHLIST_SYMBOLS 配置），
+专注高流动性核心标的（默认 BTCUSDT / ETHUSDT / ZECUSDT / GIGGLEUSDT，通过 WATCHLIST_SYMBOLS 配置），
 完全基于币安 USDⓈ-M 合约公开接口（零 CMC 外部付费依赖），计算：
 1. 15m / 1h / 4h / 1d 四周期 EMA(5/10) 趋势结构与方向。
 2. 1h Wilder ATR(14) 波动率及动态移动保本参数预览 (activation_pct / lock_pct)。
@@ -682,7 +682,7 @@ def main() -> None:
         "--symbols",
         type=str,
         default=None,
-        help="覆盖观察池白名单（逗号分隔，例如 BTCUSDT,ETHUSDT,ZECUSDT）",
+        help="覆盖观察池白名单（逗号分隔，例如 BTCUSDT,ETHUSDT,ZECUSDT,GIGGLEUSDT）",
     )
     args = parser.parse_args()
     override_syms = (

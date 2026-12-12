@@ -213,7 +213,7 @@
     return el;
   }
 
-  const DEFAULT_CORE_WATCHLIST = ['BTCUSDT', 'ETHUSDT', 'ZECUSDT'];
+  const DEFAULT_CORE_WATCHLIST = ['BTCUSDT', 'ETHUSDT', 'ZECUSDT', 'GIGGLEUSDT'];
 
   function getCoreWatchlistSymbols() {
     const cfg = typeof Common.getConfig === 'function' ? Common.getConfig() : null;
