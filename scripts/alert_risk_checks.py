@@ -136,6 +136,52 @@ def _compute_last_entry_profit_pct(
     return ref_price, ((curr_price - ref_price) * dir_sign / ref_price) * 100.0
 
 
+def _build_parallel_candle_fetcher(
+    reqs: Sequence[tuple[str, str, int]],
+    cache: Mapping[tuple[str, str], Mapping[str, Any]],
+    candle_fetcher: Optional[Callable[[str, str, int], Sequence[Mapping[str, Any]]]],
+) -> Callable[[str, str, int], Sequence[Mapping[str, Any]]]:
+    """Prefetch uncached `(sym, interval, bucket_ts)` kline batches in parallel when using real network I/O."""
+    if candle_fetcher is not None:
+        return candle_fetcher
+
+    uncached: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for sym, iv, bucket_ts in reqs:
+        key = (sym, iv)
+        if not sym or key in seen:
+            continue
+        seen.add(key)
+        c_hit = cache.get(key)
+        if c_hit is None or c_hit.get("bucket") != bucket_ts:
+            uncached.append(key)
+
+    prefetched: dict[tuple[str, str], tuple[Optional[Sequence[Mapping[str, Any]]], Optional[Exception]]] = {}
+    if len(uncached) > 1:
+        executor = _get_candle_executor()
+        futs = {
+            (s, iv): executor.submit(get_closed_candles, s, interval=iv, limit=_FIVE_TF_KLINE_LIMIT, allow_empty=False)
+            for s, iv in uncached
+        }
+        for key, fut in futs.items():
+            try:
+                prefetched[key] = (fut.result(), None)
+            except (BinanceAPIError, HttpError, TimeoutError, OSError) as exc:
+                prefetched[key] = (None, exc)
+
+    def _fetch(s: str, iv: str, lim: int) -> Sequence[Mapping[str, Any]]:
+        pf = prefetched.get((s, iv))
+        if pf is not None:
+            bars_res, err = pf
+            if err is not None:
+                raise err
+            assert bars_res is not None
+            return bars_res
+        return get_closed_candles(s, interval=iv, limit=lim, allow_empty=False)
+
+    return _fetch
+
+
 def _get_cached_tf_trend_entry(
     sym: str,
     interval: str,
@@ -260,10 +306,14 @@ def check_feature_1_resonance(
     eval_ts = float(now_ts) if now_ts is not None else time.time()
     now_str = get_beijing_time_str(eval_ts)
     cache = tf_trend_cache if tf_trend_cache is not None else {}
-    fetch_candles = (
-        candle_fetcher
-        if candle_fetcher is not None
-        else (lambda s, iv, lim: get_closed_candles(s, interval=iv, limit=lim, allow_empty=False))
+    fetch_candles = _build_parallel_candle_fetcher(
+        [
+            (sym, interval, int(eval_ts // step_sec) * step_sec)
+            for sym in normalized_watchlist
+            for interval, step_sec in _FIVE_TF_RESONANCE_SPECS
+        ],
+        cache,
+        candle_fetcher,
     )
 
     evaluated: dict[str, tuple[str, dict[str, dict[str, Any]]]] = {}
@@ -1118,10 +1168,10 @@ def check_position_trend_misalignment(
     eval_ts = float(now_ts) if now_ts is not None else time.time()
     bucket_ts = int(eval_ts // step_sec) * step_sec
     cache = tf_trend_cache if tf_trend_cache is not None else {}
-    fetch_candles = (
-        candle_fetcher
-        if candle_fetcher is not None
-        else (lambda s, iv, lim: get_closed_candles(s, interval=iv, limit=lim, allow_empty=False))
+    fetch_candles = _build_parallel_candle_fetcher(
+        [(normalize_futures_symbol(p["symbol"]), interval, bucket_ts) for p in open_positions],
+        cache,
+        candle_fetcher,
     )
 
     trend_by_sym: dict[str, dict[str, Any]] = {}
@@ -1947,10 +1997,10 @@ def check_position_15m_ema10_pullback(
         return []
 
     cache = tf_trend_cache if tf_trend_cache is not None else {}
-    fetch_candles = (
-        candle_fetcher
-        if candle_fetcher is not None
-        else (lambda s, iv, lim: get_closed_candles(s, interval=iv, limit=lim, allow_empty=False))
+    fetch_candles = _build_parallel_candle_fetcher(
+        [(normalize_futures_symbol(p["symbol"]), "15m", bucket_15m) for p in eligible],
+        cache,
+        candle_fetcher,
     )
 
     trend_by_sym: dict[str, dict[str, Any]] = {}

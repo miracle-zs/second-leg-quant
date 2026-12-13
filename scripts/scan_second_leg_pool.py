@@ -444,12 +444,7 @@ def scan_pool(
         print(f"[*] 正在并发拉取 {len(valid_targets)} 个核心标的的 15m/1h/4h/1d K线与 OI 持仓量...")
         get_server_time_ms()
 
-        def _fetch_symbol_bundle(sym: str) -> dict[str, Any]:
-            bars_15m = get_closed_candles(sym, interval="15m", limit=120, allow_empty=True, session=client, backoff=0.5)
-            bars_1h = get_closed_candles(sym, interval="1h", limit=168, allow_empty=True, session=client, backoff=0.5)
-            bars_4h = get_closed_candles(sym, interval="4h", limit=120, allow_empty=True, session=client, backoff=0.5)
-            bars_1d = get_closed_candles(sym, interval="1d", limit=90, allow_empty=True, session=client, backoff=0.5)
-            oi_val: Optional[float] = None
+        def _fetch_oi(sym: str) -> Optional[float]:
             try:
                 oi_resp = client.request_json(
                     f"{BINANCE_FUTURES_BASE_URL}/fapi/v1/openInterest?symbol={sym}",
@@ -460,27 +455,38 @@ def scan_pool(
                 if isinstance(oi_resp, dict) and oi_resp.get("openInterest") is not None:
                     parsed_oi = float(oi_resp["openInterest"])
                     if math.isfinite(parsed_oi) and parsed_oi >= 0:
-                        oi_val = parsed_oi
+                        return parsed_oi
             except (HttpError, ValueError, TypeError) as exc:
                 print(f"⚠️ 拉取 {sym} 持仓量失败（忽略不影响主流程）: {exc}")
-            return {
-                "15m": bars_15m,
-                "1h": bars_1h,
-                "4h": bars_4h,
-                "1d": bars_1d,
-                "open_interest": oi_val,
-            }
+            return None
 
-        bundles: dict[str, dict[str, Any]] = {}
+        # Flatten all (symbol x 5) HTTP requests into one parallel wave instead of 5 sequential RTTs/symbol.
+        kline_specs: tuple[tuple[str, int], ...] = (("15m", 120), ("1h", 168), ("4h", 120), ("1d", 90))
+        bundles: dict[str, dict[str, Any]] = {
+            sym: {"open_interest": None} for _, sym, _, _, _ in valid_targets
+        }
         bundle_errors: dict[str, str] = {}
-        with ThreadPoolExecutor(max_workers=min(8, len(valid_targets))) as executor:
-            futs_map = {executor.submit(_fetch_symbol_bundle, sym): sym for _, sym, _, _, _ in valid_targets}
-            for fut in as_completed(futs_map):
-                sym = futs_map[fut]
+        max_workers = min(20, max(4, len(valid_targets) * 5))
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            task_futs: dict[Any, tuple[str, str]] = {}
+            for _, sym, _, _, _ in valid_targets:
+                for iv, lim in kline_specs:
+                    fut = executor.submit(
+                        get_closed_candles, sym, interval=iv, limit=lim, allow_empty=True, session=client, backoff=0.5
+                    )
+                    task_futs[fut] = (sym, iv)
+                task_futs[executor.submit(_fetch_oi, sym)] = (sym, "open_interest")
+
+            for fut in as_completed(task_futs):
+                sym, field = task_futs[fut]
                 try:
-                    bundles[sym] = fut.result()
+                    bundles[sym][field] = fut.result()
                 except (HttpError, BinanceAPIError) as exc:
-                    bundle_errors[sym] = str(exc)
+                    if field != "open_interest":
+                        bundle_errors.setdefault(sym, str(exc))
+
+        for bad_sym in list(bundle_errors):
+            bundles.pop(bad_sym, None)
 
         if bundle_errors:
             preview = "; ".join(f"{s}: {m}" for s, m in list(bundle_errors.items())[:5])

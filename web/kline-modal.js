@@ -16,6 +16,9 @@
   } = Common;
 
   const VALID_BAR_COUNTS = new Set([60, 120, 168]);
+  const KLINE_CLIENT_CACHE_TTL_MS = 10000;
+  const KLINE_CLIENT_CACHE_MAX = 24;
+  const klineClientCache = new Map();
   const RIGHT_AXIS_WIDTH = 78;
   const TV_IFRAME_TIMEOUT_MS = 10000;
   const INTERVAL_HOTKEY_MAP = Object.freeze({
@@ -1244,47 +1247,64 @@
     modalFetchController = controller;
     const signal = controller.signal;
 
-    clearModalChartDisplay();
-    modalLoading.classList.remove('hidden');
+    const cacheKey = `${sym}:${interval}`;
+    const cachedKline = klineClientCache.get(cacheKey);
+    const nowMs = Date.now();
+    const hasFreshCache = Boolean(cachedKline && (nowMs - cachedKline.at) < KLINE_CLIENT_CACHE_TTL_MS);
+
+    if (!hasFreshCache) {
+      clearModalChartDisplay();
+      modalLoading.classList.remove('hidden');
+    }
     hideModalChartError();
 
     try {
-      const url = `api/binance/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(interval)}&limit=168`;
-      const { data: raw } = await fetchJsonWithTimeout(url, { signal }, 12000);
-      if (signal.aborted || modalActiveEngine !== 'native') return;
-      if (!Array.isArray(raw) || raw.length === 0) throw new Error('No kline data');
+      if (hasFreshCache) {
+        modalCandles = cachedKline.candles;
+      } else {
+        const url = `api/binance/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(interval)}&limit=168`;
+        const { data: raw } = await fetchJsonWithTimeout(url, { signal }, 12000);
+        if (signal.aborted || modalActiveEngine !== 'native') return;
+        if (!Array.isArray(raw) || raw.length === 0) throw new Error('No kline data');
 
-      modalCandles = raw.map((d, idx) => {
-        if (!Array.isArray(d) || d.length < 6) {
-          throw new Error(`Invalid kline bar at index ${idx}`);
-        }
-        const bar = {
-          time: Number(d[0]),
-          open: parseFloat(d[1]),
-          high: parseFloat(d[2]),
-          low: parseFloat(d[3]),
-          close: parseFloat(d[4]),
-          volume: parseFloat(d[5]),
-        };
-        if (
-          !Number.isFinite(bar.time) ||
-          !Number.isFinite(bar.open) ||
-          !Number.isFinite(bar.high) ||
-          !Number.isFinite(bar.low) ||
-          !Number.isFinite(bar.close) ||
-          !Number.isFinite(bar.volume)
-        ) {
-          throw new Error(`Non-finite kline values at index ${idx}`);
-        }
-        return bar;
-      });
+        const parsedCandles = raw.map((d, idx) => {
+          if (!Array.isArray(d) || d.length < 6) {
+            throw new Error(`Invalid kline bar at index ${idx}`);
+          }
+          const bar = {
+            time: Number(d[0]),
+            open: parseFloat(d[1]),
+            high: parseFloat(d[2]),
+            low: parseFloat(d[3]),
+            close: parseFloat(d[4]),
+            volume: parseFloat(d[5]),
+          };
+          if (
+            !Number.isFinite(bar.time) ||
+            !Number.isFinite(bar.open) ||
+            !Number.isFinite(bar.high) ||
+            !Number.isFinite(bar.low) ||
+            !Number.isFinite(bar.close) ||
+            !Number.isFinite(bar.volume)
+          ) {
+            throw new Error(`Non-finite kline values at index ${idx}`);
+          }
+          return bar;
+        });
 
-      const ema5Vals = calcEMAArray(modalCandles, 5);
-      const ema10Vals = calcEMAArray(modalCandles, 10);
-      modalCandles.forEach((c, idx) => {
-        c.ema5 = ema5Vals[idx];
-        c.ema10 = ema10Vals[idx];
-      });
+        const ema5Vals = calcEMAArray(parsedCandles, 5);
+        const ema10Vals = calcEMAArray(parsedCandles, 10);
+        parsedCandles.forEach((c, idx) => {
+          c.ema5 = ema5Vals[idx];
+          c.ema10 = ema10Vals[idx];
+        });
+        modalCandles = parsedCandles;
+        klineClientCache.delete(cacheKey);
+        klineClientCache.set(cacheKey, { at: Date.now(), candles: parsedCandles });
+        if (klineClientCache.size > KLINE_CLIENT_CACHE_MAX) {
+          klineClientCache.delete(klineClientCache.keys().next().value);
+        }
+      }
 
       const last = modalCandles[modalCandles.length - 1];
       if (last && modalChartPrice) {

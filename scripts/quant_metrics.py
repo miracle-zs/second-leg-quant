@@ -268,6 +268,111 @@ def _recompute_curve_drawdowns(
             pt["bucket_max_dd_pct"] = bucket_max_dd_pct
 
 
+def append_incremental_equity_point(
+    last_point: Mapping[str, Any],
+    *,
+    curve_len: int,
+    initial_equity: float,
+    net_flow: float,
+    peak_adjusted_before_last: float,
+    peak_capital_base_before_last: float,
+    peak_adjusted_after_last: float,
+    peak_capital_base_after_last: float,
+    account_info: Mapping[str, Any],
+    current_ms: int,
+) -> Tuple[dict[str, Any], bool, Optional[int], float, float]:
+    """
+    O(1) incremental update for the latest equity observation when no new transfers occurred.
+    Returns `(new_point, replaced_last, replaced_ts, new_peak_adjusted, new_peak_capital_base)`.
+    """
+    equity = float(account_info["totalMarginBalance"])
+    wallet_balance = float(account_info["totalWalletBalance"])
+    new_point: dict[str, Any] = {
+        "timestamp": current_ms,
+        "datetime": get_beijing_time_str(current_ms / 1000.0),
+        "equity": round(equity, 2),
+        "raw_equity": equity,
+        "cash": round(wallet_balance, 2),
+        "event": "币安账户快照",
+    }
+    last_ts = int(last_point["timestamp"])
+    same_bucket = (
+        curve_len >= 2
+        and last_point.get("event") == "币安账户快照"
+        and (last_ts // EQUITY_COMPACTION_BUCKET_MS) == (current_ms // EQUITY_COMPACTION_BUCKET_MS)
+    )
+    same_ts = last_ts == current_ms
+
+    if same_bucket or same_ts:
+        if last_point.get("bucket_samples"):
+            samples = [[int(s[0]), float(s[1])] for s in last_point["bucket_samples"]]
+        else:
+            prev_raw_eq = (
+                float(last_point["raw_equity"])
+                if last_point.get("raw_equity") is not None
+                else float(last_point["equity"])
+            )
+            samples = [[last_ts, prev_raw_eq]]
+        if samples and int(samples[-1][0]) == current_ms:
+            samples[-1][1] = equity
+        elif (
+            len(samples) >= 2
+            and samples[-1][1] == equity
+            and samples[-2][1] == equity
+            and current_ms >= int(samples[-1][0])
+        ):
+            samples[-1][0] = current_ms
+        else:
+            samples.append([current_ms, equity])
+            if len(samples) >= 2 and int(samples[-1][0]) < int(samples[-2][0]):
+                samples.sort(key=lambda s: int(s[0]))
+        new_point["bucket_samples"] = samples
+        peak_adjusted = peak_adjusted_before_last
+        peak_capital_base = peak_capital_base_before_last
+        replaced_last = True
+        replaced_ts: Optional[int] = last_ts
+    else:
+        samples = [[current_ms, equity]]
+        new_point["bucket_samples"] = samples
+        peak_adjusted = peak_adjusted_after_last
+        peak_capital_base = peak_capital_base_after_last
+        replaced_last = False
+        replaced_ts = None
+
+    bucket_max_dd_usd = 0.0
+    bucket_max_dd_pct = 0.0
+    adjusted_equity = initial_equity
+    dd_usd = 0.0
+    dd_pct = 0.0
+    for _, s_raw_eq in samples:
+        adjusted_equity = s_raw_eq - net_flow
+        peak_adjusted = max(peak_adjusted, adjusted_equity)
+        peak_capital_base = max(
+            peak_capital_base,
+            peak_adjusted + max(0.0, net_flow),
+            initial_equity + max(0.0, net_flow),
+        )
+        drawdown = max(0.0, peak_adjusted - adjusted_equity)
+        dd_usd = round(drawdown, 2)
+        dd_pct = round(drawdown / peak_capital_base * 100.0, 2) if peak_capital_base > 0 else 0.0
+        bucket_max_dd_usd = max(bucket_max_dd_usd, dd_usd)
+        bucket_max_dd_pct = max(bucket_max_dd_pct, dd_pct)
+
+    new_point["net_invested"] = round(initial_equity + net_flow, 2)
+    new_point["cumulative_pnl"] = round(adjusted_equity - initial_equity, 2)
+    new_point["drawdown_usd"] = dd_usd
+    new_point["drawdown_pct"] = dd_pct
+    if len(samples) > 1 or "peak_adjusted_equity" in last_point:
+        new_point["peak_adjusted_equity"] = peak_adjusted
+    if len(samples) > 1 or "peak_capital_base" in last_point:
+        new_point["peak_capital_base"] = peak_capital_base
+    if len(samples) > 1 or "bucket_max_dd_usd" in last_point:
+        new_point["bucket_max_dd_usd"] = bucket_max_dd_usd
+    if len(samples) > 1 or "bucket_max_dd_pct" in last_point:
+        new_point["bucket_max_dd_pct"] = bucket_max_dd_pct
+    return new_point, replaced_last, replaced_ts, peak_adjusted, peak_capital_base
+
+
 def build_db_equity_curve(
     recording: Mapping[str, Any],
     recording_start_ms: Optional[int],

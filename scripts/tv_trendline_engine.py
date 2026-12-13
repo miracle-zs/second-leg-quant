@@ -60,6 +60,9 @@ USER_AGENT = (
 _TOKEN_LOCK = threading.Lock()
 _TOKEN_CACHE: dict[str, dict[str, Any]] = {}
 _TOKEN_FETCH_LOCKS: dict[str, threading.Lock] = {}
+_CHART_IDS_LOCK = threading.Lock()
+_CHART_IDS_CACHE: dict[str, tuple[float, list[str]]] = {}
+_CHART_IDS_TTL_SEC = 21600.0
 _DRAWINGS_LOCK = threading.Lock()
 _DRAWINGS_CACHE: dict[str, tuple[float, dict[str, list[dict[str, Any]]]]] = {}
 
@@ -140,8 +143,15 @@ def get_chart_token(layout_id: str = DEFAULT_TV_LAYOUT_ID, force_refresh: bool =
         raise TradingViewError(f"Unable to obtain chart token for TradingView layout {layout_id}: {'; '.join(errors)}")
 
 
-def get_layout_chart_ids(layout_id: str = DEFAULT_TV_LAYOUT_ID) -> list[str]:
-    """Parses TradingView layout HTML to extract chart IDs associated with the layout."""
+def get_layout_chart_ids(layout_id: str = DEFAULT_TV_LAYOUT_ID, *, force_refresh: bool = False) -> list[str]:
+    """Parses TradingView layout HTML to extract chart IDs associated with the layout (6h in-memory cache)."""
+    if not force_refresh:
+        now = time.monotonic()
+        with _CHART_IDS_LOCK:
+            cached = _CHART_IDS_CACHE.get(layout_id)
+            if cached is not None and (now - cached[0]) < _CHART_IDS_TTL_SEC:
+                return list(cached[1])
+
     chart_ids = ["_shared"]
     url = TV_LAYOUT_PAGE_URL.format(layout_id=layout_id)
     try:
@@ -174,6 +184,8 @@ def get_layout_chart_ids(layout_id: str = DEFAULT_TV_LAYOUT_ID) -> list[str]:
         cid = c["chartId"].strip()
         if cid not in chart_ids:
             chart_ids.append(cid)
+    with _CHART_IDS_LOCK:
+        _CHART_IDS_CACHE[layout_id] = (time.monotonic(), list(chart_ids))
     return chart_ids
 
 
@@ -426,16 +438,26 @@ def get_layout_drawings(
         )
 
     if save_cache:
-        cache_payload = {
-            "layout_id": layout_id,
-            "updated_at": get_beijing_time_str(),
-            "total_drawings": len(raw_sources),
-            "trendline_symbols_count": len(symbol_to_trendlines),
-            "drawings_by_symbol": symbol_to_trendlines,
-        }
-        with file_lock(cache_path):
-            atomic_write_json(cache_path, cache_payload)
-        logger.info("Saved %d symbol drawing groups to cache: %s", len(symbol_to_trendlines), cache_path)
+        with _DRAWINGS_LOCK:
+            prev_mem = _DRAWINGS_CACHE.get(cache_key)
+            prev_drawings = prev_mem[1] if prev_mem is not None else None
+        unchanged_on_disk = (
+            not force_refresh
+            and prev_drawings is not None
+            and prev_drawings == symbol_to_trendlines
+            and cache_path.is_file()
+        )
+        if not unchanged_on_disk:
+            cache_payload = {
+                "layout_id": layout_id,
+                "updated_at": get_beijing_time_str(),
+                "total_drawings": len(raw_sources),
+                "trendline_symbols_count": len(symbol_to_trendlines),
+                "drawings_by_symbol": symbol_to_trendlines,
+            }
+            with file_lock(cache_path):
+                atomic_write_json(cache_path, cache_payload)
+            logger.info("Saved %d symbol drawing groups to cache: %s", len(symbol_to_trendlines), cache_path)
 
     with _DRAWINGS_LOCK:
         _DRAWINGS_CACHE[cache_key] = (time.time(), symbol_to_trendlines)

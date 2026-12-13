@@ -194,7 +194,7 @@
       const headers = {};
       if (lastPositionsEtag) headers['If-None-Match'] = lastPositionsEtag;
       const { notModified, etag, data } = await fetchJsonWithTimeout(
-        'api/account',
+        'api/active-positions',
         { cache: 'no-store', headers, signal: controller.signal },
         8000
       );

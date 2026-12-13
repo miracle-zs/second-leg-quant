@@ -13,6 +13,7 @@ Orchestrator & CLI tying together:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import math
@@ -34,9 +35,10 @@ from config import (  # noqa: E402
     resolve_database_path,
 )
 import db_store  # noqa: E402
-from ledger_sync import sync_db_ledger  # noqa: E402
+from ledger_sync import sync_db_ledger, try_incremental_ledger_sync  # noqa: E402
 from quant_metrics import (  # noqa: E402
     aggregate_income_ledger,
+    append_incremental_equity_point,
     build_db_daily_pnl,
     build_db_equity_curve,
     build_income_breakdown,
@@ -96,37 +98,42 @@ class AccountAnalyticsEngine:
 
         api_status["configured"] = True
 
-        try:
-            account_info = self.client.get_account_info()
-            if not isinstance(account_info, dict):
-                raise BinanceAPIError(
-                    "Invalid /fapi/v2/account response",
-                    code="INVALID_RESPONSE",
-                    endpoint="/fapi/v2/account",
-                )
-        except (BinanceAPIError, TimeoutError, OSError) as e:
-            code = e.code if isinstance(e, BinanceAPIError) and e.code is not None else -1
-            api_status["status_code"] = code
-            api_status["message"] = str(e)
-            logger.warning("⚠️ 币安 /fapi/v2/account 请求异常 [%s]: %s。", code, e)
-            return None, [], api_status
+        # Fetch /fapi/v2/account and /fapi/v2/positionRisk concurrently to halve REST round-trip latency.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            acct_fut = pool.submit(self.client.get_account_info)
+            pos_fut = pool.submit(self.client.get_active_positions, include_short=True)
 
-        active_positions_binance: List[dict] = []
-        try:
-            pos_data = self.client.get_active_positions(include_short=True)
-            if not isinstance(pos_data, list):
-                raise BinanceAPIError(
-                    "Invalid /fapi/v2/positionRisk response",
-                    code="INVALID_RESPONSE",
-                    endpoint="/fapi/v2/positionRisk",
-                )
-            active_positions_binance = list(pos_data)
-            api_status["positions_available"] = True
-        except (BinanceAPIError, TimeoutError, OSError) as e:
-            api_status["positions_error"] = str(e)
-            if isinstance(e, BinanceAPIError) and e.code is not None and api_status["status_code"] == 0:
-                api_status["status_code"] = e.code
-            logger.warning("⚠️ 币安 /fapi/v2/positionRisk 查询失败: %s", e)
+            try:
+                account_info = acct_fut.result()
+                if not isinstance(account_info, dict):
+                    raise BinanceAPIError(
+                        "Invalid /fapi/v2/account response",
+                        code="INVALID_RESPONSE",
+                        endpoint="/fapi/v2/account",
+                    )
+            except (BinanceAPIError, TimeoutError, OSError) as e:
+                code = e.code if isinstance(e, BinanceAPIError) and e.code is not None else -1
+                api_status["status_code"] = code
+                api_status["message"] = str(e)
+                logger.warning("⚠️ 币安 /fapi/v2/account 请求异常 [%s]: %s。", code, e)
+                return None, [], api_status
+
+            active_positions_binance: List[dict] = []
+            try:
+                pos_data = pos_fut.result()
+                if not isinstance(pos_data, list):
+                    raise BinanceAPIError(
+                        "Invalid /fapi/v2/positionRisk response",
+                        code="INVALID_RESPONSE",
+                        endpoint="/fapi/v2/positionRisk",
+                    )
+                active_positions_binance = list(pos_data)
+                api_status["positions_available"] = True
+            except (BinanceAPIError, TimeoutError, OSError) as e:
+                api_status["positions_error"] = str(e)
+                if isinstance(e, BinanceAPIError) and e.code is not None and api_status["status_code"] == 0:
+                    api_status["status_code"] = e.code
+                logger.warning("⚠️ 币安 /fapi/v2/positionRisk 查询失败: %s", e)
 
         api_status["connected"] = True
         api_status["status_code"] = 200
@@ -176,6 +183,136 @@ class AccountAnalyticsEngine:
                 f"币安账户快照不完整 [{code}]: {detail}（保留上一次完整实盘快照）"
             )
         assert account_info is not None
+
+        # O(1) incremental fast path when no new income/fills/position_history rows arrived.
+        prefetched_delta = None
+        if recording_start_ms is None:
+            fast_res, prefetched_delta = try_incremental_ledger_sync(
+                self.client,
+                db_path,
+                account_info,
+                active_positions_binance,
+                fee_rate=self.fee_rate,
+                default_leverage=self.default_leverage,
+            )
+            if fast_res is not None:
+                recording, cache_state, prev_snapshot = fast_res
+                api_status["income_available"] = True
+                api_status["mode"] = "BINANCE_REALTIME"
+                api_status["message"] = "Connected to Binance Live Futures API"
+
+                local_positions = db_store.load_open_positions(db_path)
+                active_positions = merge_active_positions(
+                    active_positions_binance,
+                    local_positions,
+                    default_leverage=self.default_leverage,
+                )
+                initial_equity = float(recording["initial_equity"])
+                net_flow = float(cache_state["net_flow"])
+                current_ms = int(recording["ledger_synced_until_ms"])
+                last_obs = cache_state["last_obs_point"]
+                prev_curve = list(prev_snapshot["equity_curve"])
+                obs_count = int(cache_state.get("obs_count") or len(prev_curve))
+                new_point, replaced_last, replaced_ts, new_peak_adj, new_peak_cap = append_incremental_equity_point(
+                    last_obs,
+                    curve_len=obs_count,
+                    initial_equity=initial_equity,
+                    net_flow=net_flow,
+                    peak_adjusted_before_last=float(cache_state["peak_adjusted_before_last"]),
+                    peak_capital_base_before_last=float(cache_state["peak_capital_base_before_last"]),
+                    peak_adjusted_after_last=float(cache_state["peak_adjusted_after_last"]),
+                    peak_capital_base_after_last=float(cache_state["peak_capital_base_after_last"]),
+                    account_info=account_info,
+                    current_ms=current_ms,
+                )
+
+                append_pt = (
+                    db_store.slim_equity_curve_for_snapshot([new_point])[0]
+                    if len(prev_curve) >= db_store._SNAPSHOT_MAX_EQUITY_POINTS
+                    else new_point
+                )
+                if replaced_last and prev_curve:
+                    prev_curve[-1] = append_pt
+                else:
+                    prev_curve.append(append_pt)
+
+                summary = dict(prev_snapshot["summary"])
+                total_equity = float(account_info["totalMarginBalance"])
+                wallet_balance = float(account_info["totalWalletBalance"])
+                available_margin = float(account_info["availableBalance"])
+                total_unrealized_pnl = round(sum(float(p["unrealized_pnl"]) for p in active_positions), 4)
+                total_position_margin = round(
+                    sum(float(p["initial_margin"]) for p in active_positions if p.get("initial_margin") is not None),
+                    4,
+                )
+                capital_base = initial_equity + max(0.0, net_flow)
+                pt_dd_usd = max(
+                    float(new_point["drawdown_usd"]),
+                    float(new_point.get("bucket_max_dd_usd") or 0.0),
+                )
+                pt_dd_pct = max(
+                    float(new_point["drawdown_pct"]),
+                    float(new_point.get("bucket_max_dd_pct") or 0.0),
+                )
+                prev_mdd_usd = float(cache_state["max_dd_usd_before_last"] if replaced_last else cache_state["max_dd_usd"])
+                prev_mdd_pct = float(cache_state["max_dd_pct_before_last"] if replaced_last else cache_state["max_dd_pct"])
+                max_dd_usd = max(prev_mdd_usd, pt_dd_usd)
+                max_dd_pct = max(prev_mdd_pct, pt_dd_pct)
+
+                summary["total_equity"] = round(total_equity, 2)
+                summary["wallet_balance"] = round(wallet_balance, 2)
+                summary["available_margin"] = round(available_margin, 2)
+                summary["position_margin"] = round(total_position_margin, 2)
+                summary["total_unrealized_pnl"] = round(total_unrealized_pnl, 2)
+                summary["open_trades"] = len(active_positions)
+                summary["max_drawdown_usd"] = round(max_dd_usd, 2)
+                summary["max_drawdown_pct"] = round(max_dd_pct, 2)
+                summary["total_return_pct"] = (
+                    round((total_equity - initial_equity - net_flow) / capital_base * 100.0, 2)
+                    if capital_base > 0
+                    else 0.0
+                )
+
+                next_cache = dict(cache_state)
+                if not replaced_last:
+                    next_cache["obs_count"] = obs_count + 1
+                    next_cache["peak_adjusted_before_last"] = cache_state["peak_adjusted_after_last"]
+                    next_cache["peak_capital_base_before_last"] = cache_state["peak_capital_base_after_last"]
+                    next_cache["max_dd_usd_before_last"] = cache_state["max_dd_usd"]
+                    next_cache["max_dd_pct_before_last"] = cache_state["max_dd_pct"]
+                next_cache["peak_adjusted_after_last"] = new_peak_adj
+                next_cache["peak_capital_base_after_last"] = new_peak_cap
+                next_cache["max_dd_usd"] = max_dd_usd
+                next_cache["max_dd_pct"] = max_dd_pct
+                next_cache["last_obs_point"] = new_point
+
+                report: Dict[str, Any] = {
+                    "version": 1,
+                    "generated_at": get_beijing_time_str(),
+                    "data_source": "BINANCE_API",
+                    "positions_source": "BINANCE_API",
+                    "api_status": api_status,
+                    "summary": summary,
+                    "active_positions": active_positions,
+                    "trade_history": prev_snapshot["trade_history"],
+                    "equity_curve": prev_curve,
+                    "daily_pnl": prev_snapshot["daily_pnl"],
+                    "pnl_distribution": prev_snapshot["pnl_distribution"],
+                    "income_breakdown": prev_snapshot["income_breakdown"],
+                    "recording": recording,
+                }
+                db_store.publish_report(
+                    db_path,
+                    report,
+                    (),
+                    (),
+                    incremental_equity_point=new_point,
+                    replaced_equity_timestamp=replaced_ts,
+                    analytics_cache_payload=next_cache,
+                )
+                logger.info("✅ 账户实盘快照已写入 SQLite (O(1)增量): %s", db_path)
+                return report
+
         (
             recording,
             income_list,
@@ -190,12 +327,14 @@ class AccountAnalyticsEngine:
             account_info,
             active_positions_binance,
             recording_start_ms,
+            prefetched=prefetched_delta,
         )
         api_status["income_available"] = True
         api_status["mode"] = "BINANCE_REALTIME"
         api_status["message"] = "Connected to Binance Live Futures API"
 
         local_positions, local_history = self.load_local_positions_store(db_path)
+        raw_pos_hist_count = len(local_history)
         cutoff = int(recording["start_ms"])
         income_list = [item for item in income_list if int(item["time"]) >= cutoff]
         filtered_local: List[dict] = []
@@ -276,7 +415,7 @@ class AccountAnalyticsEngine:
             principal_source=principal_source,
         )
 
-        report: Dict[str, Any] = {
+        report = {
             "version": 1,
             "generated_at": get_beijing_time_str(),
             "data_source": "BINANCE_API",
@@ -292,7 +431,61 @@ class AccountAnalyticsEngine:
         }
         report["recording"] = recording
 
-        db_store.publish_report(db_path, report, new_income, new_fills)
+        # Build O(1) incremental cache state for subsequent runs when no new ledger rows arrive.
+        def _pt_peak_adj(pt: Mapping[str, Any]) -> float:
+            if pt.get("peak_adjusted_equity") is not None:
+                return float(pt["peak_adjusted_equity"])
+            return initial_equity + float(pt.get("cumulative_pnl") or 0.0) + float(pt.get("drawdown_usd") or 0.0)
+
+        def _pt_peak_cap(pt: Mapping[str, Any]) -> float:
+            if pt.get("peak_capital_base") is not None:
+                return float(pt["peak_capital_base"])
+            return max(initial_equity, _pt_peak_adj(pt))
+
+        def _max_dd(pts: List[dict]) -> Tuple[float, float]:
+            u = max(
+                (max(float(p["drawdown_usd"]), float(p.get("bucket_max_dd_usd") or 0.0)) for p in pts),
+                default=0.0,
+            )
+            pc = max(
+                (max(float(p["drawdown_pct"]), float(p.get("bucket_max_dd_pct") or 0.0)) for p in pts),
+                default=0.0,
+            )
+            return u, pc
+
+        mdd_u_all, mdd_p_all = _max_dd(equity_curve)
+        mdd_u_prev, mdd_p_prev = _max_dd(equity_curve[:-1]) if len(equity_curve) > 1 else (0.0, 0.0)
+        prev_pt = equity_curve[-2] if len(equity_curve) >= 2 else None
+        last_pt = equity_curve[-1]
+        analytics_cache: Dict[str, Any] = {
+            "version": 1,
+            "start_ms": cutoff,
+            "initial_equity": initial_equity,
+            "fee_rate": self.fee_rate,
+            "default_leverage": self.default_leverage,
+            "income_count": len(income_list),
+            "fills_count": len(fills_list),
+            "position_history_count": raw_pos_hist_count,
+            "obs_count": len(equity_curve),
+            "net_flow": net_flow,
+            "peak_adjusted_before_last": _pt_peak_adj(prev_pt) if prev_pt is not None else initial_equity,
+            "peak_capital_base_before_last": _pt_peak_cap(prev_pt) if prev_pt is not None else initial_equity,
+            "peak_adjusted_after_last": _pt_peak_adj(last_pt),
+            "peak_capital_base_after_last": _pt_peak_cap(last_pt),
+            "max_dd_usd_before_last": mdd_u_prev,
+            "max_dd_pct_before_last": mdd_p_prev,
+            "max_dd_usd": mdd_u_all,
+            "max_dd_pct": mdd_p_all,
+            "last_obs_point": last_pt,
+        }
+
+        db_store.publish_report(
+            db_path,
+            report,
+            new_income,
+            new_fills,
+            analytics_cache_payload=analytics_cache,
+        )
         logger.info("✅ 账户实盘快照已写入 SQLite: %s", db_path)
         return report
 

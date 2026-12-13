@@ -10,6 +10,7 @@ and SQLite ledger bundle loading via `db_store`.
 
 from __future__ import annotations
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from itertools import chain
 from pathlib import Path
@@ -85,12 +86,122 @@ def _fetch_symbol_fills(
     return symbol, collected
 
 
+def try_incremental_ledger_sync(
+    client: Any,
+    database: Path,
+    account_info: Mapping[str, Any],
+    active_positions_binance: Sequence[Mapping[str, Any]],
+    *,
+    fee_rate: float,
+    default_leverage: Optional[int],
+) -> Optional[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]]:
+    """
+    Fast O(1) incremental sync check: fetches only the delta window from Binance and checks
+    whether any unseen income/fills arrived via primary-key index lookup.
+    Returns `(recording, analytics_cache, prev_snapshot)` if full ledger load & reconstruction
+    can be safely skipped, or `None` to fall back to `sync_db_ledger`.
+    """
+    cache_state = db_store.load_analytics_cache(database)
+    if not isinstance(cache_state, dict) or cache_state.get("version") != 1:
+        return None, None
+    recording = db_store.load_recording(database)
+    if recording is None:
+        return None, None
+    start_ms = int(recording["start_ms"])
+    initial_equity = float(recording["initial_equity"])
+    if (
+        cache_state.get("start_ms") != start_ms
+        or float(cache_state.get("initial_equity", -1.0)) != initial_equity
+        or float(cache_state.get("fee_rate", -1.0)) != float(fee_rate)
+        or cache_state.get("default_leverage") != default_leverage
+    ):
+        return None, None
+    raw_prev = db_store.load_raw_report(database)
+    if raw_prev is None:
+        return None, None
+
+    try:
+        end_ms = int(client.get_server_time())
+    except (BinanceAPIError, TimeoutError, OSError) as e:
+        raise RuntimeError(f"币安服务器时间读取失败: {e}") from e
+
+    last_sync_ms = int(recording.get("ledger_synced_until_ms", start_ms))
+    query_start = max(start_ms, last_sync_ms - 86400 * 1000)
+    if end_ms - query_start > MAX_BINANCE_LOOKBACK_MS:
+        raise RuntimeError("账户流水同步间断超过币安接口可查询范围，请核对历史数据")
+
+    try:
+        new_income = fetch_paginated_range(
+            lambda s, e: client.get_income(start_time=s, end_time=e, limit=INCOME_PAGE_LIMIT),
+            query_start,
+            end_ms,
+            page_limit=INCOME_PAGE_LIMIT,
+            label="资金流水",
+        )
+    except (BinanceAPIError, TimeoutError, OSError) as e:
+        raise RuntimeError(f"币安资金流水读取失败: {e}") from e
+
+    raw_cursor = recording.get("fills_cursor_ms")
+    if raw_cursor is not None and not isinstance(raw_cursor, Mapping):
+        return None, None
+    fills_cursor: Dict[str, int] = dict(raw_cursor) if raw_cursor is not None else {}
+    symbols_to_sync = {
+        clean_symbol(item["symbol"])
+        for item in new_income
+        if item.get("symbol") and item["incomeType"] in ("REALIZED_PNL", "COMMISSION")
+    }
+    symbols_to_sync.update(clean_symbol(str(p["symbol"])) for p in active_positions_binance)
+    sorted_symbols = sorted(s for s in symbols_to_sync if s)
+
+    new_fills: List[dict] = []
+    if sorted_symbols:
+        symbol_starts = {
+            symbol: (
+                max(start_ms, query_start, int(fills_cursor[symbol]) - 86400 * 1000)
+                if symbol in fills_cursor
+                else max(start_ms, query_start)
+            )
+            for symbol in sorted_symbols
+        }
+        max_workers = min(USER_TRADES_MAX_WORKERS, len(sorted_symbols))
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [
+                executor.submit(_fetch_symbol_fills, client, symbol, symbol_starts[symbol], end_ms)
+                for symbol in sorted_symbols
+            ]
+            for fut in futures:
+                sym, sym_fills = fut.result()
+                new_fills.extend(sym_fills)
+                fills_cursor[sym] = end_ms
+
+    has_unseen, inc_count, fills_count, pos_hist_count = db_store.has_unseen_income_or_fills(
+        database, new_income, new_fills, start_ms=start_ms
+    )
+    if (
+        has_unseen
+        or inc_count != int(cache_state.get("income_count", -1))
+        or fills_count != int(cache_state.get("fills_count", -1))
+        or pos_hist_count != int(cache_state.get("position_history_count", -1))
+    ):
+        return None, (end_ms, new_income, new_fills, fills_cursor)
+
+    prev_snapshot = json.loads(raw_prev)
+    if not isinstance(prev_snapshot, dict):
+        return None, (end_ms, new_income, new_fills, fills_cursor)
+    recording = dict(recording)
+    recording["ledger_synced_until_ms"] = end_ms
+    recording["fills_cursor_ms"] = fills_cursor
+    return (recording, cache_state, prev_snapshot), None
+
+
 def sync_db_ledger(
     client: Any,
     database: Path,
     account_info: Mapping[str, Any],
     active_positions_binance: Sequence[Mapping[str, Any]],
     recording_start_ms: Optional[int],
+    *,
+    prefetched: Optional[Tuple[int, List[dict], List[dict], Dict[str, int]]] = None,
 ) -> Tuple[
     Dict[str, Any],
     List[dict],
@@ -106,10 +217,13 @@ def sync_db_ledger(
     """
     recording: Optional[Dict[str, Any]] = db_store.load_recording(database)
 
-    try:
-        end_ms = int(client.get_server_time())
-    except (BinanceAPIError, TimeoutError, OSError) as e:
-        raise RuntimeError(f"币安服务器时间读取失败: {e}") from e
+    if prefetched is not None:
+        end_ms = prefetched[0]
+    else:
+        try:
+            end_ms = int(client.get_server_time())
+        except (BinanceAPIError, TimeoutError, OSError) as e:
+            raise RuntimeError(f"币安服务器时间读取失败: {e}") from e
 
     effective_start_ms = recording_start_ms
     if recording is None and effective_start_ms is None:
@@ -130,16 +244,19 @@ def sync_db_ledger(
     if end_ms - query_start > MAX_BINANCE_LOOKBACK_MS:
         raise RuntimeError("账户流水同步间断超过币安接口可查询范围，请核对历史数据")
 
-    try:
-        new_income = fetch_paginated_range(
-            lambda s, e: client.get_income(start_time=s, end_time=e, limit=INCOME_PAGE_LIMIT),
-            query_start,
-            end_ms,
-            page_limit=INCOME_PAGE_LIMIT,
-            label="资金流水",
-        )
-    except (BinanceAPIError, TimeoutError, OSError) as e:
-        raise RuntimeError(f"币安资金流水读取失败: {e}") from e
+    if prefetched is not None:
+        new_income = prefetched[1]
+    else:
+        try:
+            new_income = fetch_paginated_range(
+                lambda s, e: client.get_income(start_time=s, end_time=e, limit=INCOME_PAGE_LIMIT),
+                query_start,
+                end_ms,
+                page_limit=INCOME_PAGE_LIMIT,
+                label="资金流水",
+            )
+        except (BinanceAPIError, TimeoutError, OSError) as e:
+            raise RuntimeError(f"币安资金流水读取失败: {e}") from e
 
     bundle = db_store.load_ledger_bundle(database, start_ms=start_ms)
     for key in ("income", "fills", "observations"):
@@ -191,18 +308,22 @@ def sync_db_ledger(
         for symbol in sorted_symbols
     }
 
-    new_fills: List[dict] = []
-    if sorted_symbols:
-        max_workers = min(USER_TRADES_MAX_WORKERS, len(sorted_symbols))
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = [
-                executor.submit(_fetch_symbol_fills, client, symbol, symbol_starts[symbol], end_ms)
-                for symbol in sorted_symbols
-            ]
-            for fut in futures:
-                sym, sym_fills = fut.result()
-                new_fills.extend(sym_fills)
-                fills_cursor[sym] = end_ms
+    if prefetched is not None and existing_fills:
+        new_fills = prefetched[2]
+        fills_cursor.update(prefetched[3])
+    else:
+        new_fills = []
+        if sorted_symbols:
+            max_workers = min(USER_TRADES_MAX_WORKERS, len(sorted_symbols))
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = [
+                    executor.submit(_fetch_symbol_fills, client, symbol, symbol_starts[symbol], end_ms)
+                    for symbol in sorted_symbols
+                ]
+                for fut in futures:
+                    sym, sym_fills = fut.result()
+                    new_fills.extend(sym_fills)
+                    fills_cursor[sym] = end_ms
 
     fills_by_id = {
         (clean_symbol(item["symbol"]), str(item["id"])): item

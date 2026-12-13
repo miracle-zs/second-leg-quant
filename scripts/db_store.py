@@ -142,6 +142,12 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         payload TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS analytics_cache (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        payload TEXT NOT NULL
+    )
+    """,
 )
 
 
@@ -176,8 +182,8 @@ def normalize_beijing_iso(raw: Optional[str] = None) -> str:
 
 
 def _dumps_json(data: object) -> str:
-    """Serialize JSON strictly with UTF-8 preservation and allow_nan=False."""
-    return json.dumps(data, ensure_ascii=False, allow_nan=False)
+    """Serialize JSON strictly with UTF-8 preservation, compact separators, and allow_nan=False."""
+    return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
 def _loads_dict(raw_json: str, *, context: str) -> dict[str, object]:
@@ -196,7 +202,7 @@ def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
     return row is not None
 
 
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
@@ -287,14 +293,103 @@ def _write_conn(
 # ------------------------------------------------------------------------------
 
 
+_SNAPSHOT_EQUITY_INTERNAL_KEYS = frozenset({
+    "bucket_samples",
+    "raw_equity",
+    "peak_adjusted_equity",
+    "peak_capital_base",
+    "bucket_max_dd_usd",
+    "bucket_max_dd_pct",
+})
+_SNAPSHOT_MAX_EQUITY_POINTS = 500
+
+
+def slim_equity_curve_for_snapshot(
+    equity_curve: Sequence[Mapping[str, object]],
+    *,
+    max_points: int = _SNAPSHOT_MAX_EQUITY_POINTS,
+) -> list[dict[str, object]]:
+    """Strip internal compaction fields and downsample >max_points while preserving extrema and transfer steps."""
+    n = len(equity_curve)
+    if n == 0:
+        return []
+
+    def _strip(pt: Mapping[str, object]) -> dict[str, object]:
+        return {k: v for k, v in pt.items() if k not in _SNAPSHOT_EQUITY_INTERNAL_KEYS}
+
+    if n <= max_points:
+        return [_strip(pt) for pt in equity_curve]
+
+    keep: set[int] = {0, n - 1}
+    max_eq_idx = 0
+    min_eq_idx = 0
+    max_dd_idx = 0
+    max_eq_val = float("-inf")
+    min_eq_val = float("inf")
+    max_dd_val = float("-inf")
+    prev_net_inv = equity_curve[0].get("net_invested")
+
+    for i, pt in enumerate(equity_curve):
+        raw_eq = pt.get("equity")
+        if raw_eq is not None:
+            eq_f = float(raw_eq)  # type: ignore[arg-type]
+            if eq_f > max_eq_val:
+                max_eq_val = eq_f
+                max_eq_idx = i
+            if eq_f < min_eq_val:
+                min_eq_val = eq_f
+                min_eq_idx = i
+        raw_dd = pt.get("drawdown_pct")
+        if raw_dd is not None:
+            dd_f = float(raw_dd)  # type: ignore[arg-type]
+            if dd_f > max_dd_val:
+                max_dd_val = dd_f
+                max_dd_idx = i
+        cur_net_inv = pt.get("net_invested")
+        if i > 0 and cur_net_inv != prev_net_inv:
+            keep.add(i - 1)
+            keep.add(i)
+            prev_net_inv = cur_net_inv
+
+    keep.add(max_eq_idx)
+    keep.add(min_eq_idx)
+    keep.add(max_dd_idx)
+
+    budget = max(2, max_points)
+    if len(keep) < budget:
+        step = (n - 1) / (budget - 1)
+        for j in range(1, budget - 1):
+            idx = min(n - 2, max(1, round(j * step)))
+            keep.add(idx)
+            if len(keep) >= budget:
+                break
+
+    return [_strip(equity_curve[i]) for i in sorted(keep)]
+
+
 def publish_report(
     database: Path,
     report: Mapping[str, object],
     income: Sequence[Mapping[str, object]] = (),
     fills: Sequence[Mapping[str, object]] = (),
+    *,
+    incremental_equity_point: Optional[Mapping[str, object]] = None,
+    replaced_equity_timestamp: Optional[int] = None,
+    analytics_cache_payload: Optional[Mapping[str, object]] = None,
 ) -> None:
     """Persist the latest complete account report, ledger events, fills, and equity observations."""
-    payload = _dumps_json(report)
+    snapshot_report: Mapping[str, object] = report
+    raw_eq_curve = report.get("equity_curve")
+    if (
+        isinstance(raw_eq_curve, Sequence)
+        and not isinstance(raw_eq_curve, (str, bytes))
+        and len(raw_eq_curve) > _SNAPSHOT_MAX_EQUITY_POINTS
+    ):
+        slim_copy = dict(report)
+        slim_copy["equity_curve"] = slim_equity_curve_for_snapshot(raw_eq_curve)
+        snapshot_report = slim_copy
+
+    payload = _dumps_json(snapshot_report)
     with transaction(database) as conn:
         recording = report.get("recording")
         if recording is not None:
@@ -307,15 +402,30 @@ def publish_report(
                 """,
                 (_dumps_json(recording),),
             )
-            equity_curve = report["equity_curve"]
-            if not isinstance(equity_curve, Sequence) or isinstance(equity_curve, (str, bytes)):
-                raise ValueError(f"report['equity_curve'] must be a sequence, got {type(equity_curve).__name__}")
-            desired_points: dict[int, str] = {}
-            for point in equity_curve:
-                if not isinstance(point, Mapping):
-                    raise ValueError(f"equity_curve entry must be a mapping, got {type(point).__name__}")
-                desired_points[int(point["timestamp"])] = _dumps_json(point)
-            _sync_kv_table(conn, "equity_observations", "timestamp", desired_points)
+            if incremental_equity_point is not None:
+                new_ts = int(incremental_equity_point["timestamp"])  # type: ignore[arg-type]
+                if replaced_equity_timestamp is not None and int(replaced_equity_timestamp) != new_ts:
+                    conn.execute(
+                        "DELETE FROM equity_observations WHERE timestamp = ?",
+                        (int(replaced_equity_timestamp),),
+                    )
+                conn.execute(
+                    """
+                    INSERT INTO equity_observations (timestamp, payload) VALUES (?, ?)
+                    ON CONFLICT(timestamp) DO UPDATE SET payload = excluded.payload
+                    """,
+                    (new_ts, _dumps_json(incremental_equity_point)),
+                )
+            else:
+                equity_curve = report["equity_curve"]
+                if not isinstance(equity_curve, Sequence) or isinstance(equity_curve, (str, bytes)):
+                    raise ValueError(f"report['equity_curve'] must be a sequence, got {type(equity_curve).__name__}")
+                desired_points: dict[int, str] = {}
+                for point in equity_curve:
+                    if not isinstance(point, Mapping):
+                        raise ValueError(f"equity_curve entry must be a mapping, got {type(point).__name__}")
+                    desired_points[int(point["timestamp"])] = _dumps_json(point)
+                _sync_kv_table(conn, "equity_observations", "timestamp", desired_points)
 
         if income:
             conn.executemany(
@@ -347,6 +457,15 @@ def publish_report(
                 ],
             )
 
+        if analytics_cache_payload is not None:
+            conn.execute(
+                """
+                INSERT INTO analytics_cache (id, payload) VALUES (1, ?)
+                ON CONFLICT(id) DO UPDATE SET payload = excluded.payload
+                """,
+                (_dumps_json(analytics_cache_payload),),
+            )
+
         conn.execute(
             """
             INSERT INTO account_snapshot (id, payload) VALUES (1, ?)
@@ -356,23 +475,118 @@ def publish_report(
         )
 
 
-def load_raw_report(database: Path) -> Optional[str]:
-    """Load the raw JSON payload string for the latest persisted account report if available."""
-    with _read_conn(database, None) as conn:
-        if conn is None or not _table_exists(conn, "account_snapshot"):
+def load_analytics_cache(
+    database: Path,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Optional[dict[str, object]]:
+    """Load persisted O(1) incremental analytics cache state if available."""
+    with _read_conn(database, conn) as r_conn:
+        if r_conn is None or not _table_exists(r_conn, "analytics_cache"):
             return None
-        row = conn.execute("SELECT payload FROM account_snapshot WHERE id = 1").fetchone()
+        row = r_conn.execute("SELECT payload FROM analytics_cache WHERE id = 1").fetchone()
+    if row is None:
+        return None
+    return _loads_dict(row[0], context="analytics_cache")
+
+
+def has_unseen_income_or_fills(
+    database: Path,
+    income: Sequence[Mapping[str, object]],
+    fills: Sequence[Mapping[str, object]],
+    *,
+    start_ms: Optional[int] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> tuple[bool, int, int, int]:
+    """
+    Fast indexed check whether `income` or `fills` contains any record not yet persisted.
+    Returns `(has_unseen, income_count, fills_count, position_history_count)`.
+    """
+    with _read_conn(database, conn) as r_conn:
+        if r_conn is None:
+            return True, 0, 0, 0
+        existing_tables = {
+            row[0]
+            for row in r_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name IN ('income_ledger', 'trade_fills', 'position_history')"
+            ).fetchall()
+        }
+        if start_ms is not None:
+            inc_count = (
+                int(r_conn.execute("SELECT COUNT(*) FROM income_ledger WHERE timestamp >= ?", (int(start_ms),)).fetchone()[0])
+                if "income_ledger" in existing_tables
+                else 0
+            )
+            fills_count = (
+                int(r_conn.execute("SELECT COUNT(*) FROM trade_fills WHERE timestamp >= ?", (int(start_ms),)).fetchone()[0])
+                if "trade_fills" in existing_tables
+                else 0
+            )
+        else:
+            inc_count = (
+                int(r_conn.execute("SELECT COUNT(*) FROM income_ledger").fetchone()[0])
+                if "income_ledger" in existing_tables
+                else 0
+            )
+            fills_count = (
+                int(r_conn.execute("SELECT COUNT(*) FROM trade_fills").fetchone()[0])
+                if "trade_fills" in existing_tables
+                else 0
+            )
+        pos_hist_count = (
+            int(r_conn.execute("SELECT COUNT(*) FROM position_history").fetchone()[0])
+            if "position_history" in existing_tables
+            else 0
+        )
+        if income:
+            if "income_ledger" not in existing_tables:
+                return True, inc_count, fills_count, pos_hist_count
+            for item in income:
+                row = r_conn.execute(
+                    "SELECT 1 FROM income_ledger WHERE income_type = ? AND transaction_id = ?",
+                    (str(item["incomeType"]), str(item["tranId"])),
+                ).fetchone()
+                if row is None:
+                    return True, inc_count, fills_count, pos_hist_count
+        if fills:
+            if "trade_fills" not in existing_tables:
+                return True, inc_count, fills_count, pos_hist_count
+            for item in fills:
+                row = r_conn.execute(
+                    "SELECT 1 FROM trade_fills WHERE symbol = ? AND trade_id = ?",
+                    (str(item["symbol"]), str(item["id"])),
+                ).fetchone()
+                if row is None:
+                    return True, inc_count, fills_count, pos_hist_count
+    return False, inc_count, fills_count, pos_hist_count
+
+
+def load_raw_report(
+    database: Path,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Optional[str]:
+    """Load the raw JSON payload string for the latest persisted account report if available."""
+    with _read_conn(database, conn) as r_conn:
+        if r_conn is None or not _table_exists(r_conn, "account_snapshot"):
+            return None
+        row = r_conn.execute("SELECT payload FROM account_snapshot WHERE id = 1").fetchone()
     if row is None:
         return None
     return str(row[0])
 
 
-def load_recording(database: Path) -> Optional[dict[str, object]]:
+def load_recording(
+    database: Path,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Optional[dict[str, object]]:
     """Load persisted account recording metadata from `account_recording` if available."""
-    with _read_conn(database, None) as conn:
-        if conn is None or not _table_exists(conn, "account_recording"):
+    with _read_conn(database, conn) as r_conn:
+        if r_conn is None or not _table_exists(r_conn, "account_recording"):
             return None
-        row = conn.execute("SELECT payload FROM account_recording WHERE id = 1").fetchone()
+        row = r_conn.execute("SELECT payload FROM account_recording WHERE id = 1").fetchone()
     if row is None:
         return None
     return _loads_dict(row[0], context="account_recording")
