@@ -743,7 +743,8 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(len(alerts_m2c), 1)
         self.assertEqual(alerts_m2c[0]["symbol"], "ETHUSDT")
         self.assertEqual(alerts_m2c[0]["direction"], "SHORT")
-        self.assertIn("五周期空头共振", mock_send.call_args[0][0])
+        self.assertIn("ETH空", mock_send.call_args[0][0])
+        self.assertIn("五周期共振", mock_send.call_args[0][0])
 
         # 3. Minute 7 (+370s): BTCUSDT 1m breaks to NEUTRAL -> state becomes NONE (no alert)
         current_dirs["BTCUSDT"]["1m"] = "NEUTRAL"
@@ -812,7 +813,8 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(len(alerts_m4), 1)
         self.assertEqual(alerts_m4[0]["symbol"], "BTCUSDT")
         self.assertEqual(alerts_m4[0]["direction"], "LONG")
-        self.assertIn("五周期多头共振", mock_send.call_args[0][0])
+        self.assertIn("BTC多", mock_send.call_args[0][0])
+        self.assertIn("五周期共振", mock_send.call_args[0][0])
 
         # Verify ALL 5 edge-triggered 5-TF resonance events (both silent & pushed) were recorded to SQLite signal_events
         saved_sigs = db_store.load_signal_events(self.db_path)
@@ -1026,7 +1028,7 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
                 self.notifier, pos_store, "15m", now_ts=base_ts + 920, candle_fetcher=make_fetcher(base_ts + 920)
             )
         self.assertEqual(len(res1), 1)
-        self.assertIn("15m 趋势非同向提醒", mock_send.call_args[0][0])
+        self.assertIn("ZEC空 15m转中性", mock_send.call_args[0][0])
 
         # 3. Still misaligned next 15m (BULL) -> does NOT double-alert
         cur_dir["15m"] = "BULL"
@@ -1058,7 +1060,7 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
                 self.notifier, pos_store, "1h", now_ts=base_ts + 3620, candle_fetcher=make_fetcher(base_ts + 3620)
             )
         self.assertEqual(len(res_1h), 1)
-        self.assertIn("1h 趋势非同向离场警报", mock_send.call_args[0][0])
+        self.assertIn("ZEC空 1h转中性离场", mock_send.call_args[0][0])
 
     def test_position_trend_misalignment_requires_prior_alignment(self) -> None:
         pos_store = tad.PositionStore(self.db_path)
@@ -1117,7 +1119,7 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
                 self.notifier, pos_store, "15m", now_ts=base_ts + 2720, candle_fetcher=make_fetcher(base_ts + 2720)
             )
         self.assertEqual(len(res_break), 1)
-        self.assertIn("BTCUSDT [SHORT]", mock_send.call_args[0][0])
+        self.assertIn("BTC空 15m转中性", mock_send.call_args[0][0])
 
         # 3. Position opened when entry closed bar (close_time <= entry_ts) WAS BEAR, then broke on first check -> alerts!
         pos_store.add_position(
@@ -1187,8 +1189,8 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
             warns_hit = arc.check_feature_3_15m_reentry_warning(self.notifier, pos_store, current_bucket=bucket_15m)
         self.assertEqual(len(warns_hit), 1)
         self.assertEqual(warns_hit[0]["trendline_id"], "DESC1")
-        self.assertIn("15m 破线硬止损", mock_send.call_args[0][0])
-        self.assertIn("市价平空止损", mock_send.call_args[0][0])
+        self.assertIn("ZEC空 15m破线平空止损", mock_send.call_args[0][0])
+        self.assertIn("市价平空止损", mock_send.call_args[0][1])
 
         # 3. Same 15m candle re-run -> deduplicated!
         with patch.object(tve, "get_layout_drawings", return_value={"ZECUSDT": [desc_line, asc_below]}), patch.object(
@@ -1255,7 +1257,7 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(by_sym["BTCUSDT"]["pullback_count"], 1)
         self.assertEqual(by_sym["ETHUSDT"]["side"], "SHORT")
         self.assertEqual(by_sym["ETHUSDT"]["pullback_count"], 1)
-        self.assertTrue(all("15m 触及 EMA10 加仓" in call[0][0] for call in mock_send.call_args_list))
+        self.assertTrue(all("EMA10加仓" in call[0][0] for call in mock_send.call_args_list))
 
         # 3. Same bucket or < 30m next bucket -> cooldown suppresses duplicate alerts
         with patch.object(self.notifier, "send_alert", return_value=True) as mock_send:
@@ -1396,8 +1398,8 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(len(res_hit), 1)
         self.assertEqual(res_hit[0]["symbol"], "BTCUSDT")
         self.assertEqual(res_hit[0]["side"], "SHORT")
-        self.assertIn("1m 止盈信号", mock_ok.call_args[0][0])
-        self.assertIn("平空止盈", mock_ok.call_args[0][0])
+        self.assertIn("BTC空 1m金叉平空止盈", mock_ok.call_args[0][0])
+        self.assertIn("止盈开关已自动复位", mock_ok.call_args[0][1])
         btc_after = next(p for p in pos_store.get_open_positions() if p["symbol"] == "BTCUSDT")
         self.assertFalse(btc_after["ema_1m_cross_watch"])
         self.assertEqual(btc_after["ema_1m_cross_triggered_at"], fresh_bars[-1]["close_time"])
@@ -1434,8 +1436,7 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         self.assertEqual(len(res_eth), 1)
         self.assertEqual(res_eth[0]["symbol"], "ETHUSDT")
         self.assertEqual(res_eth[0]["side"], "LONG")
-        self.assertIn("1m 死叉", mock_eth.call_args[0][0])
-        self.assertIn("平多止盈", mock_eth.call_args[0][0])
+        self.assertIn("ETH多 1m死叉平多止盈", mock_eth.call_args[0][0])
 
 
 class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):

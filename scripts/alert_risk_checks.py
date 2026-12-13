@@ -121,6 +121,26 @@ def _round_stop_price(raw_price: float) -> float:
     return rounded if rounded > 0 else float(f"{raw_price:.8g}")
 
 
+def _short_coin(sym: str) -> str:
+    """将交易对简化为短币种名（例如 BTCUSDT -> BTC），确保微信推送标题不被截断。"""
+    cleaned = clean_symbol(sym)
+    return cleaned[:-4] if cleaned.endswith("USDT") and len(cleaned) > 4 else cleaned
+
+
+def _short_coin_side(sym: str, side: str) -> str:
+    """返回紧凑的币种+持仓方向标签（例如 BTC空 / ETH多）。"""
+    side_cn = "多" if normalize_position_side(side) == "LONG" else "空"
+    return f"{_short_coin(sym)}{side_cn}"
+
+
+def _short_beijing_time(ts_or_str: object) -> str:
+    """格式化为紧凑时间 MM-DD HH:MM:SS。"""
+    raw = str(ts_or_str or "").strip()
+    if len(raw) >= 19 and raw[4] == "-":
+        return raw[5:19]
+    return raw
+
+
 def _compute_last_entry_profit_pct(
     pos: Mapping[str, Any],
     curr_price: float,
@@ -530,11 +550,12 @@ def check_feature_1_resonance(
             f"`{iv}` {'↑' if tf_results[iv]['direction'] == 'BULL' else '↓'}"
             for iv, _ in _FIVE_TF_RESONANCE_SPECS
         )
-        dir_label = "多头" if is_long else "空头"
-        title = f"🔥 五周期{dir_label}共振 {sym} @ {price_str}"
+        coin_side = _short_coin_side(sym, curr_state)
+        title = f"🔥 {coin_side} 五周期共振 {price_str}"
 
-        desp = f"""- **状态**: `{curr_state}` (`{prev_state} → {curr_state}`) · `{price_str}` ({close_1m_time})
+        desp = f"""- **现价 / 距上次**: `{price_str}` (`{last_entry_pnl_pct:+.2f}%` · `{prev_state} → {curr_state}`)
 - **周期**: {tf_short}{atr_line}
+- **时间**: {_short_beijing_time(close_1m_time)}
 
 [15m 图表]({tv_15m_link}) · [1h 图表]({tv_1h_link})
 """
@@ -741,8 +762,9 @@ def _send_breakout_notification(
     candle_or_res: dict,
     layout_id: str,
     direction: str = "LONG",
+    line_interval: str = "15m",
 ) -> bool:
-    """发送 15m 突破开多 / 跌破开空通知。"""
+    """发送 15m / 1D 突破开多 / 跌破开空通知。"""
     dir_norm = normalize_position_side(direction)
     tv_link = build_tv_chart_link(layout_id, sym, interval="15")
     tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
@@ -758,13 +780,16 @@ def _send_breakout_notification(
         candle_time_str = get_beijing_time_str(float(ts_val))
 
     if dir_norm == "SHORT":
-        emoji, action_label, line_label, signed_pct = "🔻", "跌破开空", "上升线", f"-{abs(pct):.2f}%"
+        emoji, action_short, line_label, signed_pct = "🔻", "跌破空", "上升线", f"-{abs(pct):.2f}%"
     else:
-        emoji, action_label, line_label, signed_pct = "🚀", "突破开多", "下降线", f"+{abs(pct):.2f}%"
+        emoji, action_short, line_label, signed_pct = "🚀", "突破多", "下降线", f"+{abs(pct):.2f}%"
 
-    title = f"{emoji} 15m {action_label} {sym} @ ${format_alert_price(close_price)} ({signed_pct})"
-    desp = f"""- **15m 收盘 / {line_label}**: `${format_alert_price(close_price)}` / `${format_alert_price(res_price)}` (`{signed_pct}`)
-- **时间**: {candle_time_str}
+    iv_disp = "1D" if str(line_interval).strip().lower() in ("1d", "d") else "15m"
+    coin = _short_coin(sym)
+    price_disp = format_alert_price(close_price)
+    title = f"{emoji} {coin} {iv_disp}{action_short} ${price_disp}"
+    desp = f"""- **15m 收盘 / {iv_disp}{line_label}**: `${price_disp}` / `${format_alert_price(res_price)}` (`{signed_pct}`)
+- **时间**: {_short_beijing_time(candle_time_str)}
 
 [15m 图表]({tv_link}) · [1h 图表]({tv_1h_link})
 """
@@ -1095,6 +1120,7 @@ def check_feature_2_breakout(
                 cand["res"],
                 layout_id,
                 direction=cand["direction"],
+                line_interval=get_trendline_interval_label(cand["info"]["trendline"]),
             ):
                 with state_store.transaction() as tx_conn:
                     state_store.mark_breakout_notified(
@@ -1234,15 +1260,20 @@ def check_position_trend_misalignment(
         close_time_str = get_beijing_time_str(float(tf_info["close_time"]))
         tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
         tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
+        dir_cn_map = {"BULL": "多头", "BEAR": "空头", "NEUTRAL": "震荡中性"}
+        dir_title_map = {"BULL": "多", "BEAR": "空", "NEUTRAL": "中性"}
         dir_short = dir_cn_map.get(actual_dir, actual_dir)
+        dir_title = dir_title_map.get(actual_dir, actual_dir)
+        coin_side = _short_coin_side(sym, side)
+        close_disp = format_alert_price(close_price)
         if interval == "15m":
-            title = f"⚠️ 【15m 趋势非同向提醒】{sym} [{side}] 转为{dir_short}"
+            title = f"⚠️ {coin_side} 15m转{dir_title} ${close_disp}"
         else:
-            title = f"🚨 【1h 趋势非同向离场警报】{sym} [{side}] 转为{dir_short}"
+            title = f"🚨 {coin_side} 1h转{dir_title}离场 ${close_disp}"
 
-        desp = f"""- **状态**: `{interval}` → `{actual_dir}` (`{sp_str}`)
-- **收盘 / 均价**: `${format_alert_price(close_price)}` / `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`)
-- **时间**: {close_time_str}
+        desp = f"""- **趋势**: `{interval}` 转为{dir_short} (`EMA5/10` 差 `{sp_str}`)
+- **收盘 / 均价**: `${close_disp}` / `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`)
+- **时间**: {_short_beijing_time(close_time_str)}
 
 [15m 图表]({tv_15m_link}) · [1h 图表]({tv_1h_link})
 """
@@ -1395,23 +1426,29 @@ def check_feature_3_15m_reentry_warning(
                 breach_pct = (line_now - close_price) / line_now * 100.0
                 pnl_pct = (close_price - entry_price) / entry_price * 100.0 if entry_price > 0 else 0.0
                 close_cmd = "市价平多止损"
+                close_title = "平多止损"
             else:
                 crossed_back = prev_close <= line_prev and close_price > line_now
                 breach_pct = (close_price - line_now) / line_now * 100.0
                 pnl_pct = (entry_price - close_price) / entry_price * 100.0 if entry_price > 0 else 0.0
                 close_cmd = "市价平空止损"
+                close_title = "平空止损"
 
             if not crossed_back:
                 continue
 
             iv_label = get_trendline_interval_label(line)
+            iv_disp = "1D" if iv_label in ("1d", "d") else iv_label
             close_time_str = get_beijing_time_str(float(close_t))
             tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
             tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
-            title = f"🚨 【15m 破线硬止损】{sym} [{side}] 收回 {iv_label} 线内，{close_cmd}"
-            desp = f"""- **15m 收盘 / 线位**: `${format_alert_price(close_price)}` / `${format_alert_price(line_now)}` (`{iv_label}` · `{breach_pct:.2f}%`)
+            coin_side = _short_coin_side(sym, side)
+            close_disp = format_alert_price(close_price)
+            title = f"🚨 {coin_side} {iv_disp}破线{close_title} ${close_disp}"
+            desp = f"""- **操作**: **{close_cmd}** · 收回 `{iv_disp}` 线内 (`{breach_pct:.2f}%`)
+- **收盘 / 线位**: `${close_disp}` / `${format_alert_price(line_now)}`
 - **均价 / 盈亏**: `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`)
-- **时间**: {close_time_str}
+- **时间**: {_short_beijing_time(close_time_str)}
 
 [15m 图表]({tv_15m_link}) · [1h 图表]({tv_1h_link})
 """
@@ -1574,15 +1611,13 @@ def check_feature_3_stop_loss(
                 continue
             breach_pct = (line_price - close_price) / line_price * 100.0
             pnl_pct = (close_price - entry_price) / entry_price * 100.0 if entry_price > 0 else 0.0
-            action_verb = "跌破趋势线"
-            close_cmd = "市价平多止损"
+            close_cmd = "平多止损"
         else:
             if close_price <= line_price:
                 continue
             breach_pct = (close_price - line_price) / line_price * 100.0
             pnl_pct = (entry_price - close_price) / entry_price * 100.0 if entry_price > 0 else 0.0
-            action_verb = "上穿趋势线"
-            close_cmd = "市价平空止损"
+            close_cmd = "平空止损"
 
         if entry_price <= 0:
             logger.error(f"持仓 {sym} [{side}] entry_price={entry_price} 非法，跳过破线止损计算")
@@ -1591,11 +1626,13 @@ def check_feature_3_stop_loss(
         line_iv_label = get_trendline_interval_label(line)
         line_source_desc = "1h 趋势防守线" if line_iv_label == "1h" else f"回退 {line_iv_label} 入场趋势线"
         tv_link = build_tv_chart_link(layout_id, sym_clean, interval="60")
+        coin_side = _short_coin_side(sym, side)
+        close_disp = format_alert_price(close_price)
 
-        title = f"🚨 【1h 破线止损】{sym} [{side}] {action_verb}，{close_cmd}"
-        desp = f"""- **1h 收盘 / 线位**: `${format_alert_price(close_price)}` / `${format_alert_price(line_price)}` (`{breach_pct:.2f}%` · {line_source_desc})
+        title = f"🚨 {coin_side} 1h破线{close_cmd} ${close_disp}"
+        desp = f"""- **1h 收盘 / 线位**: `${close_disp}` / `${format_alert_price(line_price)}` (`{breach_pct:.2f}%` · {line_source_desc})
 - **均价 / 盈亏**: `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%` · 数量 `{amount_val}`)
-- **时间**: {get_beijing_time_str(close_time)}
+- **时间**: {_short_beijing_time(get_beijing_time_str(close_time))}
 
 [1h 图表]({tv_link})
 """
@@ -1859,14 +1896,15 @@ def check_feature_4_trailing_stops(
             atr_note = f" (1h ATR {atr_pct_disp:.2f}%)" if atr_pct_disp is not None else ""
             best_label = f"最高 `${format_alert_price(highest_price)}`" if side == "LONG" else f"最低 `${format_alert_price(lowest_price)}`"
 
+            coin_side = _short_coin_side(sym, side)
             if needs_activation:
                 assert lock_price is not None
                 activation_price = float(pos["pending_trailing_activation_price"])
                 activation_gain = ((activation_price - entry_price) * direction_sign / entry_price) * 100.0
-                title = f"🎯 【ATR 保本激活】{sym} [{side}] +{activation_gain:.2f}%，锁 +{eff_lock_pct:.2f}%"
+                title = f"🎯 {coin_side} 保本激活锁+{eff_lock_pct:.2f}%"
                 desp = f"""- **均价 / 现价**: `${format_alert_price(entry_price)}` / `${format_alert_price(activation_price)}` (`+{activation_gain:.2f}%` · {best_label})
 - **保本触发线**: `${format_alert_price(lock_price)}` (`+{eff_lock_pct:.2f}%`{atr_note})
-- **时间**: {get_beijing_time_str()}
+- **时间**: {_short_beijing_time(get_beijing_time_str())}
 """
                 activation_alerts.append((sym, side, lock_price, title, desp))
 
@@ -1885,10 +1923,10 @@ def check_feature_4_trailing_stops(
                     trigger_pct = ((trigger_price - entry_price) * direction_sign / entry_price) * 100.0
                     close_action = "平多" if side == "LONG" else "平空"
 
-                    title = f"🔔 【保本离场】{sym} [{side}] 触线，{close_action}"
+                    title = f"🔔 {coin_side} 保本{close_action} ${format_alert_price(trigger_price)}"
                     desp = f"""- **触发价 / 锁利线**: `${format_alert_price(trigger_price)}` / `${format_alert_price(lock_price)}` (`+{eff_lock_pct:.2f}%`{atr_note})
 - **均价 / 收益**: `${format_alert_price(entry_price)}` (`{trigger_pct:+.2f}%`)
-- **时间**: {get_beijing_time_str()}
+- **时间**: {_short_beijing_time(get_beijing_time_str())}
 """
                     profit_lock_alerts.append((sym, side, trigger_price, lock_price, title, desp))
 
@@ -2101,10 +2139,21 @@ def check_position_15m_ema10_pullback(
         tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
         tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
 
-        title = f"⚡ 【15m 触及 EMA10 加仓】{sym} [{side}] @ ${format_alert_price(curr_price)}"
-        desp = f"""- **现价 / EMA10 / EMA5**: `${format_alert_price(curr_price)}` / `${format_alert_price(live_ema10)}` / `${format_alert_price(live_ema5)}` (`{dist_raw_pct:+.2f}%`)
-- **上次开仓 / 均价**: `${format_alert_price(last_entry_price)}` (`{last_entry_pnl_pct:+.2f}%`) / `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`) · 第 `{add_count_next}` 次
-- **时间**: {get_beijing_time_str(eval_ts)}
+        coin_side = _short_coin_side(sym, side)
+        curr_disp = format_alert_price(curr_price)
+        has_distinct_last = abs(last_entry_price - entry_price) / max(abs(entry_price), 1e-12) > 1e-5
+        if has_distinct_last:
+            cost_line = (
+                f"- **上次开仓 / 均价**: `${format_alert_price(last_entry_price)}` (`{last_entry_pnl_pct:+.2f}%`) / "
+                f"`${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`) · 第 `{add_count_next}` 次"
+            )
+        else:
+            cost_line = f"- **开仓均价**: `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`) · 第 `{add_count_next}` 次"
+
+        title = f"⚡ {coin_side} EMA10加仓 ${curr_disp}"
+        desp = f"""- **现价 / 15m EMA10**: `${curr_disp}` / `${format_alert_price(live_ema10)}` (`{dist_raw_pct:+.2f}%`)
+{cost_line}
+- **时间**: {_short_beijing_time(get_beijing_time_str(eval_ts))}
 
 [15m 图表]({tv_15m_link}) · [1h 图表]({tv_1h_link})
 """
@@ -2240,15 +2289,17 @@ def check_position_1m_ema_cross_take_profit(
         entry_price = float(pos["entry_price"])
         pnl_pct = ((curr_close - entry_price) * dir_sign / entry_price) * 100.0 if entry_price > 0 else 0.0
         spread_pct = ((curr_ema5 - curr_ema10) / curr_ema10) * 100.0
-        cross_label = "1m 金叉 (EMA5 > EMA10)" if side == "SHORT" else "1m 死叉 (EMA5 < EMA10)"
+        cross_short = "1m金叉" if side == "SHORT" else "1m死叉"
         action_hint = "平空止盈" if side == "SHORT" else "平多止盈"
         tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
         tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
+        coin_side = _short_coin_side(sym, side)
+        close_disp = format_alert_price(curr_close)
 
-        title = f"✂️ 【1m 止盈信号】{sym} [{side}] {cross_label}，可{action_hint}"
+        title = f"✂️ {coin_side} {cross_short}{action_hint} ${close_disp}"
         desp = f"""- **1m EMA5 / EMA10**: `{format_alert_price(curr_ema5)}` / `{format_alert_price(curr_ema10)}` (`{spread_pct:+.3f}%`)
-- **1m 收盘 / 均价**: `${format_alert_price(curr_close)}` / `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`)
-- **时间**: {get_beijing_time_str(float(curr_close_t))}（止盈开关已自动复位）
+- **1m 收盘 / 均价**: `${close_disp}` / `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`)
+- **时间**: {_short_beijing_time(get_beijing_time_str(float(curr_close_t)))}（止盈开关已自动复位）
 
 [15m 图表]({tv_15m_link}) · [1h 图表]({tv_1h_link})
 """
