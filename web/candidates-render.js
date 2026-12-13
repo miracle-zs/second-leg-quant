@@ -4,6 +4,7 @@
   const Common = global.SecondLegCommon;
   const {
     EXT_ARROW_SVG,
+    KLINE_ICON_SVG = '',
     escapeHtml,
     isFiniteNum,
     formatCryptoPrice,
@@ -69,7 +70,7 @@
     const titleStr = `${label} ${norm}${spreadText}${extra} · 点击看${label}图`;
     const dimCls = dimmed ? ' opacity-70' : '';
     if (safeSym && safeTvSym) {
-      return `<button type="button" class="btn-preview-kline inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono tabular-nums transition-colors ${cls}${dimCls}" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="${escapeHtml(label)}" title="${escapeHtml(titleStr)}">${escapeHtml(label)}${sym}</button>`;
+      return `<button type="button" class="btn-preview-kline tf-pill-btn inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono tabular-nums ${cls}${dimCls}" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="${escapeHtml(label)}" title="${escapeHtml(titleStr)}">${escapeHtml(label)}${sym}</button>`;
     }
     return `<span class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono tabular-nums ${cls}${dimCls}" title="${escapeHtml(titleStr)}">${escapeHtml(label)}${sym}</span>`;
   }
@@ -192,10 +193,11 @@
       distHtml = `<span class="cockpit-tl-dist ${dist.cls}" data-tl-interval="${escapeHtml(intervalLabel)}" data-tl-id="${escapeHtml(lineId)}">${escapeHtml(dist.text)}</span>`;
       titleStr += ` · 当前投影 $${formatCryptoPrice(proj)} (${dist.text})，点击看图`;
     }
-    return `<button type="button" class="btn-preview-kline cockpit-tl-chip inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[3px] bg-[#151c27] hover:bg-[#1d2736] border border-[#283446] hover:border-[#3b4d66] text-[11px] font-mono tabular-nums text-[#f1f5f9] transition-colors" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="${escapeHtml(intervalLabel)}" title="${escapeHtml(titleStr)}">
+    return `<button type="button" class="btn-preview-kline cockpit-tl-chip inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[3px] bg-[#151c27] hover:bg-[#1d2736] border border-[#283446] hover:border-[#3b4d66] text-[11px] font-mono tabular-nums text-[#f1f5f9] transition-colors cursor-pointer" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="${escapeHtml(intervalLabel)}" title="${escapeHtml(titleStr)}">
       <span class="w-1.5 h-1.5 rounded-full ${dotCol}" aria-hidden="true"></span>
       <span>${escapeHtml(intervalLabel)} ${escapeHtml(slopeText)}</span>
       ${distHtml}
+      <span class="text-[#7f91a8]" aria-hidden="true">${KLINE_ICON_SVG}</span>
     </button>`;
   }
 
@@ -382,8 +384,9 @@
       return `<article class="cockpit-card ledger-frame ${cardAccent} p-4 flex flex-col gap-3" data-cockpit-sym="${safeSym}">
         <div class="flex items-start justify-between gap-2">
           <div class="flex items-center gap-2 min-w-0 flex-wrap">
-            <button type="button" class="btn-preview-kline text-left hover:opacity-85 transition-opacity" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="15m">
-              <span class="text-lg font-bold font-sans text-[#f1f5f9] tracking-tight">${escapeHtml(sym.replace(/USDT$/, ''))}</span><span class="text-[11px] font-mono text-[#7f91a8]">USDT</span>
+            <button type="button" class="btn-preview-kline sym-kline-trigger text-left" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="15m" title="查看 ${safeSym} 15m 极速 K 线">
+              <span><span class="text-lg font-bold font-sans text-[#f1f5f9] tracking-tight">${escapeHtml(sym.replace(/USDT$/, ''))}</span><span class="text-[11px] font-mono text-[#7f91a8]">USDT</span></span>
+              <span class="kline-affordance" aria-hidden="true">${KLINE_ICON_SVG}</span>
             </button>
             ${resBadgeHtml}
           </div>
@@ -397,10 +400,11 @@
 
         <div class="flex items-center justify-between gap-2 flex-wrap">
           ${buildTimeframeMatrixHtml(c, symResonance, safeSym, safeTvSym)}
-          <div class="text-[11px] font-mono tabular-nums text-right" title="建仓锁定 1h ATR(14)% 自动计算动态保本激活与锁利线">
+          <div class="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-right" title="建仓锁定 1h ATR(14)% 自动计算动态保本激活与锁利线">
             <span class="text-[#9fb0c5]">ATR</span>
-            <span class="text-[#f1f5f9] font-semibold ml-1">${escapeHtml(atrStr)}</span>
-            <span class="text-[#8ab8ff] ml-1.5">${escapeHtml(beStr)}</span>
+            <span class="text-[#f1f5f9] font-semibold">${escapeHtml(atrStr)}</span>
+            <span class="text-[#8ab8ff] ml-0.5">${escapeHtml(beStr)}</span>
+            <button type="button" class="info-tip-btn ml-0.5" aria-label="ATR 动态保本说明" aria-expanded="false" data-tip="建仓锁定 1h ATR(14)%：浮盈达 +3.0×ATR 自动激活保本，回撤触及 +0.6×ATR 推送锁利离场。">?</button>
           </div>
         </div>
 

@@ -3,6 +3,7 @@
 
   const Common = global.SecondLegCommon;
   const {
+    KLINE_ICON_SVG = '',
     escapeHtml,
     isFiniteNum,
     formatCryptoPrice,
@@ -177,7 +178,10 @@
       return `<article class="ledger-frame overflow-hidden flex flex-col">
         <div class="flex items-center justify-between gap-2 px-3.5 py-2 bg-[#121822] border-b border-[#222b38]">
           <div class="flex items-center gap-2 min-w-0">
-            <button type="button" class="btn-signal-open-kline text-xs font-bold font-mono text-[#f1f5f9] hover:text-[#8ab8ff] transition-colors" data-sym="${safeSym}" title="点击打开 ${safeSym} K 线图查看信号标记">${base}</button>
+            <button type="button" class="btn-signal-open-kline sym-kline-trigger text-xs font-bold font-mono text-[#f1f5f9] hover:text-[#8ab8ff]" data-sym="${safeSym}" title="点击打开 ${safeSym} K 线图查看信号标记">
+              <span>${base}</span>
+              <span class="kline-affordance" aria-hidden="true">${KLINE_ICON_SVG}</span>
+            </button>
             ${badgeHtml}
             ${ageHtml}
           </div>

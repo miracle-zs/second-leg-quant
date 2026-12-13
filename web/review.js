@@ -3,6 +3,7 @@
 
   const Common = global.SecondLegCommon;
   const {
+    KLINE_ICON_SVG = '',
     escapeHtml,
     isFiniteNum,
     formatCryptoPrice,
@@ -345,7 +346,10 @@
                   </td>
                   <td class="px-3 py-2.5">
                     <div class="flex items-center gap-1.5">
-                      <button type="button" class="btn-review-kline font-mono font-bold text-[#f1f5f9] hover:text-[#8ab8ff] transition-colors" data-sym="${escapeHtml(t.symbol)}" title="查看 ${escapeHtml(t.symbol)} K线与信号点">${escapeHtml(t.symbol)}</button>
+                      <button type="button" class="btn-review-kline sym-kline-trigger font-mono font-bold text-[#f1f5f9] hover:text-[#8ab8ff]" data-sym="${escapeHtml(t.symbol)}" title="查看 ${escapeHtml(t.symbol)} K线与信号点">
+                        <span>${escapeHtml(t.symbol)}</span>
+                        <span class="kline-affordance" aria-hidden="true">${KLINE_ICON_SVG}</span>
+                      </button>
                       <span class="px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono ${sideCls}">${escapeHtml(t.side)}</span>
                     </div>
                   </td>
@@ -393,17 +397,17 @@
 
         <div class="px-4 py-3 bg-[#0e131b] border-l-4" style="border-left-color: ${gm.accentHex};">
           <div class="text-[11px] font-mono uppercase tracking-wider text-[#7f91a8] mb-1">今日总评</div>
-          <p class="text-[13px] leading-relaxed text-[#f1f5f9]">${escapeHtml(current.summary || '')}</p>
+          <p class="prose-measure text-[13px] leading-relaxed text-[#f1f5f9]">${escapeHtml(current.summary || '')}</p>
         </div>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
         <section class="ledger-frame overflow-hidden">
           <div class="px-3.5 py-2 bg-[#22c58b]/10 border-b border-[#22c58b]/25 flex items-center justify-between">
-            <h3 class="text-xs font-semibold text-[#38d99f]">做得好的亮点</h3>
+            <h3 class="section-heading text-[#38d99f]">做得好的亮点</h3>
             <span class="text-[10px] font-mono text-[#38d99f]/80">${highlights.length} 项</span>
           </div>
-          <ul class="p-3.5 space-y-2 text-xs text-[#cbd5e1] leading-relaxed">
+          <ul class="prose-measure p-3.5 space-y-2 text-xs text-[#cbd5e1] leading-relaxed">
             ${highlights.length > 0
               ? highlights.map((h) => `<li class="flex items-start gap-2"><span class="text-[#38d99f] font-mono mt-0.5">+</span><span>${escapeHtml(h)}</span></li>`).join('')
               : '<li class="text-[#7f91a8]">暂无亮点记录</li>'}
@@ -412,10 +416,10 @@
 
         <section class="ledger-frame overflow-hidden">
           <div class="px-3.5 py-2 bg-[#f25565]/10 border-b border-[#f25565]/25 flex items-center justify-between">
-            <h3 class="text-xs font-semibold text-[#f8717e]">主要失误与扣分项</h3>
+            <h3 class="section-heading text-[#f8717e]">主要失误与扣分项</h3>
             <span class="text-[10px] font-mono text-[#f8717e]/80">${mistakes.length} 项</span>
           </div>
-          <ul class="p-3.5 space-y-2 text-xs text-[#cbd5e1] leading-relaxed">
+          <ul class="prose-measure p-3.5 space-y-2 text-xs text-[#cbd5e1] leading-relaxed">
             ${mistakes.length > 0
               ? mistakes.map((mk) => `<li class="flex items-start gap-2"><span class="text-[#f8717e] font-mono mt-0.5">!</span><span>${escapeHtml(mk)}</span></li>`).join('')
               : '<li class="text-[#7f91a8]">当日无明显纪律扣分项</li>'}
@@ -425,17 +429,16 @@
 
       <section class="ledger-frame overflow-hidden">
         <div class="px-4 py-2.5 bg-[#121822] border-b border-[#222b38] flex items-center justify-between gap-2">
-          <h3 class="text-xs font-semibold text-[#f1f5f9]">重点单据逐笔复盘</h3>
-          <span class="text-[11px] font-sans text-[#7f91a8]">点击标的可弹出 K 线与开单信号对比图</span>
+          <h3 class="section-heading">重点单据逐笔复盘</h3>
         </div>
         ${tradesHtml}
       </section>
 
       <section class="ledger-frame overflow-hidden">
         <div class="px-4 py-2 bg-[#121822] border-b border-[#222b38]">
-          <h3 class="text-xs font-semibold text-[#f5c451]">明日纪律执行清单</h3>
+          <h3 class="section-heading text-[#f5c451]">明日纪律执行清单</h3>
         </div>
-        <ol class="p-3.5 space-y-2 text-xs text-[#f1f5f9] leading-relaxed">
+        <ol class="prose-measure p-3.5 space-y-2 text-xs text-[#f1f5f9] leading-relaxed">
           ${actionItems.length > 0
             ? actionItems.map((act, idx) => `<li class="flex items-start gap-2.5"><span class="px-1.5 py-0.5 rounded-[3px] bg-[#192231] border border-[#283446] font-mono text-[10px] text-[#f5c451] shrink-0">${idx + 1}</span><span>${escapeHtml(act)}</span></li>`).join('')
             : '<li class="text-[#7f91a8]">暂无附加行动项</li>'}
@@ -524,11 +527,9 @@
     const syncFilterUi = () => {
       if (filterAllBtn) {
         filterAllBtn.setAttribute('aria-pressed', onlyLowScore ? 'false' : 'true');
-        filterAllBtn.className = `review-filter-btn px-2 py-0.5 ${!onlyLowScore ? 'bg-[#192231] text-[#f1f5f9] font-semibold' : 'text-[#9fb0c5] hover:bg-[#151c27]'}`;
       }
       if (filterLowBtn) {
         filterLowBtn.setAttribute('aria-pressed', onlyLowScore ? 'true' : 'false');
-        filterLowBtn.className = `review-filter-btn px-2 py-0.5 ${onlyLowScore ? 'bg-[#192231] text-[#f1f5f9] font-semibold' : 'text-[#9fb0c5] hover:bg-[#151c27]'}`;
       }
     };
     if (filterAllBtn) {

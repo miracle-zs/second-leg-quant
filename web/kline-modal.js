@@ -106,26 +106,27 @@
           <h2 id="modal-chart-title" class="font-bold text-[#f1f5f9] text-sm sm:text-[15px] font-sans tracking-tight"></h2>
           <span id="modal-chart-price" class="font-mono tabular-nums text-[#38d99f] font-bold text-xs sm:text-[13px]">--</span>
           <span role="group" aria-label="K线时间周期" class="inline-flex items-center divide-x divide-[#283446] border border-[#283446] rounded-[4px] overflow-hidden bg-[#0b0e13] text-[11px] font-mono">
-            <button type="button" aria-pressed="false" class="modal-interval-btn px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]" data-interval="1m">1m</button>
-            <button type="button" aria-pressed="false" class="modal-interval-btn px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]" data-interval="5m">5m</button>
-            <button type="button" aria-pressed="true" class="modal-interval-btn px-1.5 py-0.5 bg-[#192231] text-[#f1f5f9] font-semibold" data-interval="15m">15m</button>
-            <button type="button" aria-pressed="false" class="modal-interval-btn px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]" data-interval="1h">1h</button>
-            <button type="button" aria-pressed="false" class="modal-interval-btn px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]" data-interval="4h">4h</button>
-            <button type="button" aria-pressed="false" class="modal-interval-btn px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]" data-interval="1d">1D</button>
+            <button type="button" aria-pressed="false" class="modal-interval-btn seg-btn" data-interval="1m">1m</button>
+            <button type="button" aria-pressed="false" class="modal-interval-btn seg-btn" data-interval="5m">5m</button>
+            <button type="button" aria-pressed="true" class="modal-interval-btn seg-btn" data-interval="15m">15m</button>
+            <button type="button" aria-pressed="false" class="modal-interval-btn seg-btn" data-interval="1h">1h</button>
+            <button type="button" aria-pressed="false" class="modal-interval-btn seg-btn" data-interval="4h">4h</button>
+            <button type="button" aria-pressed="false" class="modal-interval-btn seg-btn" data-interval="1d">1D</button>
           </span>
           <span id="modal-bars-group" role="group" aria-label="显示K线根数" class="inline-flex items-center divide-x divide-[#283446] border border-[#283446] rounded-[4px] overflow-hidden bg-[#0b0e13] text-[11px] font-sans tabular-nums" title="显示 K 线根数">
-            <button type="button" aria-pressed="false" class="modal-bars-btn px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]" data-bars="60">60根</button>
-            <button type="button" aria-pressed="true" class="modal-bars-btn px-1.5 py-0.5 bg-[#192231] text-[#f1f5f9] font-semibold" data-bars="120">120根</button>
-            <button type="button" aria-pressed="false" class="modal-bars-btn px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]" data-bars="168">168根</button>
+            <button type="button" aria-pressed="false" class="modal-bars-btn seg-btn" data-bars="60">60根</button>
+            <button type="button" aria-pressed="true" class="modal-bars-btn seg-btn" data-bars="120">120根</button>
+            <button type="button" aria-pressed="false" class="modal-bars-btn seg-btn" data-bars="168">168根</button>
           </span>
         </div>
         <div class="flex items-center gap-1 sm:gap-2 ml-auto">
           <span role="group" aria-label="图表引擎切换" class="inline-flex items-center divide-x divide-[#283446] border border-[#283446] rounded-[4px] overflow-hidden bg-[#0b0e13] text-[11px] font-sans">
-            <button type="button" id="btn-chart-engine-native" aria-pressed="true" class="px-1.5 py-0.5 bg-[#192231] text-[#f1f5f9] font-semibold">极速K线</button>
-            <button type="button" id="btn-chart-engine-tv" aria-pressed="false" class="px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]">TV内嵌</button>
+            <button type="button" id="btn-chart-engine-native" aria-pressed="true" class="seg-btn">极速K线</button>
+            <button type="button" id="btn-chart-engine-tv" aria-pressed="false" class="seg-btn">TV内嵌</button>
           </span>
-          <button id="modal-copy-btn" type="button" class="px-2 py-0.5 rounded-[4px] bg-[#151c27] hover:bg-[#1d2736] text-[#9fb0c5] hover:text-[#f1f5f9] border border-[#283446] text-[11px] font-sans inline-flex items-center gap-1 transition-colors" title="复制 TV 代码 (c)">
-            <span>复制代码</span>
+          <button id="modal-copy-btn" type="button" class="px-2 py-0.5 rounded-[4px] bg-[#151c27] hover:bg-[#1d2736] text-[#9fb0c5] hover:text-[#f1f5f9] border border-[#283446] text-[11px] font-sans inline-flex items-center gap-1.5 transition-colors" title="复制 TV 代码 (C)">
+            <span>复制TV代码</span>
+            <kbd class="kbd-hint" aria-hidden="true">C</kbd>
           </button>
           <a id="modal-external-link" href="#" target="_blank" rel="noopener noreferrer" class="btn-primary-cobalt px-2 py-0.5 rounded-[4px] text-[11px] inline-flex items-center gap-1 transition-colors" title="在 TradingView 打开专属画线布局">
             <span>TV 画线</span>
@@ -133,10 +134,11 @@
               <path d="M3.5 8.5L8.5 3.5M8.5 3.5H4.5M8.5 3.5V7.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </a>
-          <button id="modal-close-btn" type="button" class="w-8 h-8 rounded-[4px] bg-[#151c27] hover:bg-[#222b38] text-[#9fb0c5] hover:text-[#f1f5f9] border border-[#283446] inline-flex items-center justify-center transition-colors" title="关闭 (Esc)" aria-label="关闭弹窗">
+          <button id="modal-close-btn" type="button" class="h-8 px-2 rounded-[4px] bg-[#151c27] hover:bg-[#222b38] text-[#9fb0c5] hover:text-[#f1f5f9] border border-[#283446] inline-flex items-center justify-center gap-1.5 transition-colors" title="关闭 (Esc)" aria-label="关闭弹窗">
             <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
             </svg>
+            <kbd class="kbd-hint" aria-hidden="true">Esc</kbd>
           </button>
         </div>
       </div>
@@ -1415,11 +1417,6 @@
     modalIntervalBtns.forEach((b) => {
       const active = b.getAttribute('data-interval') === modalCurrentInterval;
       b.setAttribute('aria-pressed', active ? 'true' : 'false');
-      b.classList.toggle('bg-[#192231]', active);
-      b.classList.toggle('text-[#f1f5f9]', active);
-      b.classList.toggle('font-semibold', active);
-      b.classList.toggle('hover:bg-[#151c27]', !active);
-      b.classList.toggle('text-[#9fb0c5]', !active);
     });
   }
 
@@ -1427,11 +1424,6 @@
     modalBarsBtns.forEach((b) => {
       const active = Number(b.getAttribute('data-bars')) === modalVisibleBars;
       b.setAttribute('aria-pressed', active ? 'true' : 'false');
-      b.classList.toggle('bg-[#192231]', active);
-      b.classList.toggle('text-[#f1f5f9]', active);
-      b.classList.toggle('font-semibold', active);
-      b.classList.toggle('hover:bg-[#151c27]', !active);
-      b.classList.toggle('text-[#9fb0c5]', !active);
     });
   }
 
@@ -1439,15 +1431,9 @@
     const isNative = modalActiveEngine === 'native';
     if (btnEngineNative) {
       btnEngineNative.setAttribute('aria-pressed', isNative ? 'true' : 'false');
-      btnEngineNative.className = isNative
-        ? 'px-1.5 py-0.5 bg-[#192231] text-[#f1f5f9] font-semibold'
-        : 'px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]';
     }
     if (btnEngineTv) {
       btnEngineTv.setAttribute('aria-pressed', !isNative ? 'true' : 'false');
-      btnEngineTv.className = !isNative
-        ? 'px-1.5 py-0.5 bg-[#192231] text-[#f1f5f9] font-semibold'
-        : 'px-1.5 py-0.5 hover:bg-[#151c27] text-[#9fb0c5]';
     }
   }
 

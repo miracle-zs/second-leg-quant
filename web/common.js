@@ -111,6 +111,7 @@
   }
 
   const EXT_ARROW_SVG = getExtArrowSvg();
+  const KLINE_ICON_SVG = '<svg class="w-3 h-3" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 2.5v2.5m0 5v3.5M3 5h3v5H3V5zm6.5-1.5v2m0 6v2M8 5.5h3v6H8v-6z" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
   function debounce(fn, delayMs) {
     if (typeof fn !== 'function') {
@@ -685,9 +686,78 @@
     }
   }
 
+  let activeTipBtn = null;
+  let activeTipBubble = null;
+
+  function closeInfoTip() {
+    if (activeTipBtn) {
+      activeTipBtn.setAttribute('aria-expanded', 'false');
+      activeTipBtn = null;
+    }
+    if (activeTipBubble) {
+      activeTipBubble.remove();
+      activeTipBubble = null;
+    }
+  }
+
+  function bindTouchFriendlyTooltips() {
+    const doc = global.document;
+    if (!doc || typeof doc.addEventListener !== 'function') return;
+    doc.addEventListener('click', (e) => {
+      const btn = e && e.target && typeof e.target.closest === 'function' ? e.target.closest('.info-tip-btn') : null;
+      if (!btn) {
+        if (activeTipBubble && e && e.target && typeof activeTipBubble.contains === 'function' && activeTipBubble.contains(e.target)) {
+          return;
+        }
+        closeInfoTip();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      const tipText = btn.getAttribute('data-tip') || btn.getAttribute('title') || '';
+      if (!tipText) return;
+      if (activeTipBtn === btn) {
+        closeInfoTip();
+        return;
+      }
+      closeInfoTip();
+      if (!doc.body || typeof doc.createElement !== 'function' || typeof btn.getBoundingClientRect !== 'function') return;
+      const bubble = doc.createElement('div');
+      bubble.className = 'info-tip-bubble';
+      bubble.setAttribute('role', 'tooltip');
+      bubble.textContent = tipText;
+      doc.body.appendChild(bubble);
+      const rect = btn.getBoundingClientRect();
+      const bRect = bubble.getBoundingClientRect();
+      const vw = global.innerWidth || 1024;
+      const vh = global.innerHeight || 768;
+      let left = rect.left + rect.width / 2 - bRect.width / 2;
+      left = Math.max(12, Math.min(vw - bRect.width - 12, left));
+      let top = rect.bottom + 6;
+      if (top + bRect.height > vh - 12) {
+        top = Math.max(12, rect.top - bRect.height - 6);
+      }
+      bubble.style.left = `${Math.round(left)}px`;
+      bubble.style.top = `${Math.round(top)}px`;
+      btn.setAttribute('aria-expanded', 'true');
+      activeTipBtn = btn;
+      activeTipBubble = bubble;
+    });
+    doc.addEventListener('keydown', (e) => {
+      if (e && e.key === 'Escape' && activeTipBubble) {
+        closeInfoTip();
+      }
+    });
+    if (typeof global.addEventListener === 'function') {
+      global.addEventListener('scroll', closeInfoTip, true);
+      global.addEventListener('resize', closeInfoTip);
+    }
+  }
+
   if (typeof global.document !== 'undefined' && typeof global.document.querySelector === 'function') {
     const syncLinks = () => {
       ensureConfig().catch((err) => console.error('Failed to load /api/config:', err));
+      bindTouchFriendlyTooltips();
     };
     if (global.document.readyState === 'loading' && typeof global.document.addEventListener === 'function') {
       global.document.addEventListener('DOMContentLoaded', syncLinks);
@@ -700,6 +770,7 @@
     TV_INTERVAL_MAP,
     CHINESE_TV_MAP,
     EXT_ARROW_SVG,
+    KLINE_ICON_SVG,
     getExtArrowSvg,
     debounce,
     bindSortButtons,

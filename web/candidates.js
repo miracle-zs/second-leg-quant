@@ -778,9 +778,6 @@
     btns.forEach((btn) => {
       const isActive = btn.getAttribute(activeAttr) === String(activeVal);
       btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-      btn.className = btn.className
-        .replace(/bg-\[#192231\]|text-\[#f1f5f9\]|font-semibold|hover:bg-\[#151c27\]|text-\[#9fb0c5\]/g, '')
-        .trim() + (isActive ? ' bg-[#192231] text-[#f1f5f9] font-semibold' : ' hover:bg-[#151c27] text-[#9fb0c5]');
     });
   };
 

@@ -522,6 +522,7 @@
             '<div class="flex items-center gap-1.5">' +
               '<span class="text-[#9fb0c5]">待触发</span>' +
               '<span class="font-mono tabular-nums text-[10px] ' + (isWarm ? 'text-[#f5c451] font-semibold' : 'text-[#7f91a8]') + '">' + escapeHtml(gainText) + '</span>' +
+              '<button type="button" class="info-tip-btn" aria-label="ATR 保本说明" aria-expanded="false" data-tip="' + escapeHtml(barTitle) + '">?</button>' +
             '</div>' +
             (hasPeak
               ? '<div class="pos-lock-track" title="' + escapeHtml(barTitle) + '"><span class="pos-lock-fill' + (isWarm ? ' pos-lock-fill-warm' : '') + '" style="width: ' + progressPct.toFixed(1) + '%"></span></div>'

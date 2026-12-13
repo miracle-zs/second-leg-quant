@@ -201,12 +201,36 @@
     }
 
     const sideSelect = getCachedEl('history-side-filter');
+    const sideGroup = getCachedEl('history-side-filter-group');
     const outcomeSelect = getCachedEl('history-outcome-filter');
     const watchlistBtn = getCachedEl('btn-history-watchlist-only');
+    const syncHistorySideButtons = (val) => {
+      const targetVal = String(val || '');
+      if (sideSelect) sideSelect.value = targetVal;
+      if (sideGroup && typeof sideGroup.querySelectorAll === 'function') {
+        sideGroup.querySelectorAll('.history-side-btn').forEach((btn) => {
+          const active = (btn.getAttribute('data-side') || '') === targetVal;
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+      }
+    };
+    if (sideGroup && !sideGroup.dataset.bound) {
+      sideGroup.dataset.bound = 'true';
+      sideGroup.addEventListener('click', (e) => {
+        const btn = e && e.target && typeof e.target.closest === 'function' ? e.target.closest('.history-side-btn') : null;
+        if (!btn) return;
+        const nextSide = btn.getAttribute('data-side') || '';
+        if (sideSelect && sideSelect.value === nextSide) return;
+        syncHistorySideButtons(nextSide);
+        historyCurrentPage = 1;
+        renderHistoryTable();
+      });
+    }
     [sideSelect, outcomeSelect].forEach((sel) => {
       if (sel && !sel.dataset.bound) {
         sel.dataset.bound = 'true';
         sel.addEventListener('change', () => {
+          if (sel === sideSelect) syncHistorySideButtons(sel.value);
           historyCurrentPage = 1;
           renderHistoryTable();
         });
@@ -229,7 +253,7 @@
       resetBtn.addEventListener('click', () => {
         debouncedHistorySearch.cancel();
         if (searchInput) searchInput.value = '';
-        if (sideSelect) sideSelect.value = '';
+        syncHistorySideButtons('');
         if (outcomeSelect) outcomeSelect.value = '';
         if (watchlistBtn) watchlistBtn.setAttribute('aria-pressed', 'false');
         HISTORY_SORT.column = 'closed_ts';
@@ -278,7 +302,7 @@
         const filterType = chip.getAttribute('data-filter-type');
         const filterVal = chip.getAttribute('data-filter-value') || '';
         if (filterType === 'side' && sideSelect) {
-          sideSelect.value = sideSelect.value === filterVal ? '' : filterVal;
+          syncHistorySideButtons(sideSelect.value === filterVal ? '' : filterVal);
         } else if (filterType === 'symbol' && searchInput) {
           debouncedHistorySearch.cancel();
           const cur = searchInput.value.trim().toUpperCase();
