@@ -32,7 +32,7 @@ DEFAULT_DB_PATH = RUNS_DIR / "account.sqlite3"
 DEFAULT_TV_LAYOUT_ID = "ig0LuDL8"
 HIGH_TURNOVER_THRESHOLD = 1.5
 
-DEFAULT_WATCHLIST_SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "ZECUSDT", "GIGGLEUSDT")
+DEFAULT_WATCHLIST_SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "ZECUSDT")
 DEFAULT_ATR_PERIOD = 14
 DEFAULT_ATR_ACTIVATION_MULT = 3.0
 DEFAULT_ATR_LOCK_MULT = 0.6
@@ -226,7 +226,7 @@ def position_storage_key(symbol: str, side: str = "LONG") -> str:
 
 def get_watchlist_symbols(env_path: Optional[Path] = None) -> list[str]:
     """
-    读取核心观察池白名单（优先 WATCHLIST_SYMBOLS 环境变量 / .env，默认 BTCUSDT,ETHUSDT,ZECUSDT,GIGGLEUSDT）。
+    读取核心观察池白名单（优先 WATCHLIST_SYMBOLS 环境变量 / .env，默认 BTCUSDT,ETHUSDT,ZECUSDT）。
     按顺序去重并标准化为币安 USDT 永续合约代码。
     """
     raw = get_env_setting("WATCHLIST_SYMBOLS", "", env_path=env_path).strip()

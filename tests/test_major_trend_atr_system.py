@@ -76,7 +76,7 @@ class TestWatchlistAndAtrConfig(unittest.TestCase):
             empty_env.write_text("", encoding="utf-8")
             with patch.dict("os.environ", {"WATCHLIST_SYMBOLS": ""}):
                 default_syms = config.get_watchlist_symbols(env_path=empty_env)
-            self.assertEqual(default_syms, ["BTCUSDT", "ETHUSDT", "ZECUSDT", "GIGGLEUSDT"])
+            self.assertEqual(default_syms, ["BTCUSDT", "ETHUSDT", "ZECUSDT"])
 
             env_file = Path(td) / ".env"
             env_file.write_text("WATCHLIST_SYMBOLS=btc, ETHUSDT, zec, BTCUSDT\n", encoding="utf-8")
