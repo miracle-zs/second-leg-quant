@@ -181,6 +181,8 @@
     }
     const slope = resolveDrawingSlope(line);
     const slopeText = slope === 'DESC' ? '下降线' : (slope === 'ASC' ? '上升线' : '水平线');
+    const rawIv = String(line.interval || '').trim().toUpperCase();
+    const displayIv = (intervalLabel === '15m' && (rawIv === '1D' || rawIv === 'D')) ? '1D' : intervalLabel;
     const dotCol = intervalLabel === '1h'
       ? 'bg-[#f0b429]'
       : (slope === 'ASC' ? 'bg-[#c084fc]' : 'bg-[#60a5fa]');
@@ -188,14 +190,14 @@
     const proj = projectLogTrendlinePrice(line, nowMs);
     const dist = formatDrawingDistance(line, proj, currentPrice);
     let distHtml = '';
-    let titleStr = `TV ${intervalLabel} ${slopeText}`;
+    let titleStr = `TV ${displayIv} ${slopeText}`;
     if (dist) {
       distHtml = `<span class="cockpit-tl-dist ${dist.cls}" data-tl-interval="${escapeHtml(intervalLabel)}" data-tl-id="${escapeHtml(lineId)}">${escapeHtml(dist.text)}</span>`;
       titleStr += ` · 当前投影 $${formatCryptoPrice(proj)} (${dist.text})，点击看图`;
     }
     return `<button type="button" class="btn-preview-kline cockpit-tl-chip inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[3px] bg-[#151c27] hover:bg-[#1d2736] border border-[#283446] hover:border-[#3b4d66] text-[11px] font-mono tabular-nums text-[#f1f5f9] transition-colors cursor-pointer" data-sym="${safeSym}" data-tv-sym="${safeTvSym}" data-interval="${escapeHtml(intervalLabel)}" title="${escapeHtml(titleStr)}">
       <span class="w-1.5 h-1.5 rounded-full ${dotCol}" aria-hidden="true"></span>
-      <span>${escapeHtml(intervalLabel)} ${escapeHtml(slopeText)}</span>
+      <span>${escapeHtml(displayIv)} ${escapeHtml(slopeText)}</span>
       ${distHtml}
       <span class="text-[#7f91a8]" aria-hidden="true">${KLINE_ICON_SVG}</span>
     </button>`;

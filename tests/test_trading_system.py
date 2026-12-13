@@ -819,8 +819,9 @@ class TestFeature2BreakoutDetection(unittest.TestCase):
         line_near_future = {"id": "line_near_future", "interval": "15", "p1": 0.07, "t1": now_ts - 3600, "p2": 0.06, "t2": now_ts + 3600}
 
         self.assertFalse(tve.is_valid_15m_trendline(line_240m, current_time=now_ts))
-        self.assertFalse(tve.is_valid_15m_trendline(line_d, current_time=now_ts))
-        self.assertFalse(tve.is_valid_15m_trendline(line_ancient, current_time=now_ts))
+        self.assertTrue(tve.is_valid_15m_trendline(line_d, current_time=now_ts))
+        self.assertTrue(tve.is_valid_15m_trendline(line_ancient, current_time=now_ts))
+        self.assertFalse(tve.is_valid_15m_trendline(line_ancient, current_time=now_ts, max_age_hours=72.0))
         self.assertFalse(tve.is_valid_15m_trendline(line_far_future, current_time=now_ts))
         self.assertTrue(tve.is_valid_15m_trendline(line_near_future, current_time=now_ts))
 

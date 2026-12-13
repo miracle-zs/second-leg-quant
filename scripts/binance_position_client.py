@@ -118,9 +118,11 @@ def select_best_position_trendline(
             continue
         line_dict = dict(line)
         is_1h = tve.is_valid_1h_trendline(line_dict, current_time=current_time)
-        is_15m = (not is_1h) and tve.is_valid_15m_trendline(line_dict, current_time=current_time)
-        if not (is_1h or is_15m):
+        is_15m_or_1d = (not is_1h) and tve.is_valid_15m_trendline(line_dict, current_time=current_time)
+        if not (is_1h or is_15m_or_1d):
             continue
+        is_1d = str(line_dict.get("interval") or "").strip().upper() in ("D", "1D")
+        is_15m = is_15m_or_1d and not is_1d
         try:
             raw_p1 = line_dict["p1"]
             raw_p2 = line_dict["p2"]
@@ -158,8 +160,11 @@ def select_best_position_trendline(
 
         slope_prod = (p2 - p1) * (t2 - t1)
         if is_1h:
-            tier = 2 if prefer_1h else 1
+            tier = 3 if prefer_1h else 1
             dir_match = 1 if ((norm_side == "LONG" and slope_prod >= 0) or (norm_side == "SHORT" and slope_prod <= 0)) else 0
+        elif is_15m:
+            tier = 2 if prefer_1h else 3
+            dir_match = 1 if ((norm_side == "LONG" and slope_prod <= 0) or (norm_side == "SHORT" and slope_prod >= 0)) else 0
         else:
             tier = 1 if prefer_1h else 2
             dir_match = 1 if ((norm_side == "LONG" and slope_prod <= 0) or (norm_side == "SHORT" and slope_prod >= 0)) else 0

@@ -465,7 +465,7 @@ def get_layout_drawings(
     return symbol_to_trendlines
 
 
-def _is_recent_ts(ts_val: object, now_ts: float, max_age_sec: float) -> bool:
+def _is_recent_ts(ts_val: object, now_ts: float, max_age_sec: Optional[float]) -> bool:
     if ts_val is None or isinstance(ts_val, bool):
         return False
     try:
@@ -476,6 +476,8 @@ def _is_recent_ts(ts_val: object, now_ts: float, max_age_sec: float) -> bool:
         return False
     if val > now_ts + 86400 * 30:
         return False
+    if max_age_sec is None:
+        return True
     return (now_ts - val) <= max_age_sec
 
 
@@ -484,13 +486,13 @@ def is_valid_trendline(
     *,
     allowed_intervals: tuple[str, ...],
     current_time: Optional[float] = None,
-    max_age_hours: float = 72.0,
+    max_age_hours: Optional[float] = None,
 ) -> bool:
     """
-    Validates canonical trendline dict against allowed TV interval strings and recency:
+    Validates canonical trendline dict against allowed TV interval strings and timestamp sanity:
     1. Interval MUST match one of `allowed_intervals` (case-insensitive).
-    2. Anchor recency (t2 / max(t1, t2)) MUST exist and be within max_age_hours,
-       and if server_update_time is present it MUST also be within max_age_hours.
+    2. Anchor timestamps (`t2` / `max(t1, t2)`) MUST be valid finite positive timestamps and not > 30d in the future.
+    3. Trendlines never expire by age unless `max_age_hours` is explicitly provided.
     """
     if not isinstance(line, dict):
         return False
@@ -500,7 +502,7 @@ def is_valid_trendline(
         return False
 
     now_ts = current_time if current_time is not None else time.time()
-    max_age_sec = max_age_hours * 3600.0
+    max_age_sec = (max_age_hours * 3600.0) if max_age_hours is not None else None
 
     s_time = line.get("server_update_time")
     if s_time is not None and not _is_recent_ts(s_time, now_ts, max_age_sec):
@@ -525,12 +527,12 @@ def is_valid_trendline(
 def is_valid_15m_trendline(
     line: dict[str, Any],
     current_time: Optional[float] = None,
-    max_age_hours: float = 72.0,
+    max_age_hours: Optional[float] = None,
 ) -> bool:
-    """Validate 15m TradingView entry trendline (interval '15'/'15M', within 72h)."""
+    """Validate 15m/1D TradingView trendlines evaluated on the 15m level (no age expiry by default)."""
     return is_valid_trendline(
         line,
-        allowed_intervals=("15", "15M"),
+        allowed_intervals=("15", "15M", "1D", "D"),
         current_time=current_time,
         max_age_hours=max_age_hours,
     )
@@ -539,9 +541,9 @@ def is_valid_15m_trendline(
 def is_valid_1h_trendline(
     line: dict[str, Any],
     current_time: Optional[float] = None,
-    max_age_hours: float = 168.0,
+    max_age_hours: Optional[float] = None,
 ) -> bool:
-    """Validate 1h TradingView risk-control trendline (interval '60'/'60M'/'1H', within 7d)."""
+    """Validate 1h TradingView risk-control trendlines (no age expiry by default)."""
     return is_valid_trendline(
         line,
         allowed_intervals=("60", "60M", "1H"),
@@ -551,12 +553,14 @@ def is_valid_1h_trendline(
 
 
 def get_trendline_interval_label(line: dict[str, Any]) -> str:
-    """Normalize a trendline's interval field into a readable label ('1h', '15m', or raw)."""
+    """Normalize a trendline's interval field into a readable label ('1h', '15m', '1d', or raw)."""
     iv = str(line.get("interval") or "").strip().upper()
     if iv in ("60", "60M", "1H"):
         return "1h"
     if iv in ("15", "15M"):
         return "15m"
+    if iv in ("D", "1D"):
+        return "1d"
     return iv.lower() if iv else "unknown"
 
 

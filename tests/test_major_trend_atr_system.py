@@ -1474,9 +1474,10 @@ class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
                         "updated_at": "2026-12-06 00:10:00",
                         "drawings_by_symbol": {
                             "BTCUSDT": [
-                                {"id": "L15_OLD", "interval": "15", "t1": now_t - 7200, "p1": 50000, "t2": now_t - 3600, "p2": 49000, "server_update_time": now_t - 600},
+                                {"id": "L15_OLD", "interval": "15", "t1": now_t - 720000, "p1": 50000, "t2": now_t - 500000, "p2": 49000, "server_update_time": now_t - 400000},
                                 {"id": "L15_NEW", "interval": "15", "t1": now_t - 7200, "p1": 45000, "t2": now_t - 1800, "p2": 44000, "server_update_time": now_t - 100},
-                                {"id": "L60_1", "interval": "60", "t1": now_t - 14400, "p1": 43000, "t2": now_t - 3600, "p2": 43500, "server_update_time": now_t - 200},
+                                {"id": "L1D_1", "interval": "1D", "t1": now_t - 86400 * 30, "p1": 60000, "t2": now_t - 86400 * 10, "p2": 52000, "server_update_time": now_t - 86400 * 5},
+                                {"id": "L60_1", "interval": "60", "t1": now_t - 86400 * 14, "p1": 43000, "t2": now_t - 86400 * 10, "p2": 43500, "server_update_time": now_t - 200},
                             ],
                         },
                     }
@@ -1485,11 +1486,11 @@ class TestV4FrontendCockpitAndAccountVM(unittest.TestCase):
             )
             res = ada._build_drawings_summary_payload(cache_path, "ig0LuDL8", now_ts=now_t)
             btc = res["drawings"]["BTCUSDT"]
-            self.assertEqual(btc["count_15m"], 2)
+            self.assertEqual(btc["count_15m"], 3)
             self.assertEqual(btc["count_1h"], 1)
             self.assertEqual(btc["line_15m"]["id"], "L15_NEW")
             self.assertEqual(btc["line_15m"]["slope"], "DESC")
-            self.assertEqual([ln["id"] for ln in btc["lines_15m"]], ["L15_NEW", "L15_OLD"])
+            self.assertEqual([ln["id"] for ln in btc["lines_15m"]], ["L15_NEW", "L15_OLD", "L1D_1"])
             self.assertEqual(btc["line_1h"]["id"], "L60_1")
             self.assertEqual(btc["line_1h"]["slope"], "ASC")
             self.assertEqual([ln["id"] for ln in btc["lines_1h"]], ["L60_1"])

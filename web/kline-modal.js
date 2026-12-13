@@ -579,11 +579,16 @@
     const slope = ordered.p2 < ordered.p1 ? 'DESC' : (ordered.p2 > ordered.p1 ? 'ASC' : 'FLAT');
     const rawInterval = String(tl.interval || '').trim().toUpperCase();
     const is1h = rawInterval === '60' || rawInterval === '60M' || rawInterval === '1H';
+    const is1d = rawInterval === '1D' || rawInterval === 'D';
     let intervalLabel;
     if (is1h) {
       intervalLabel = isCandidateEntry
         ? (slope === 'DESC' ? '1h下降线' : (slope === 'ASC' ? '1h上升线' : '1h趋势线'))
         : '1h防守线';
+    } else if (is1d) {
+      intervalLabel = isCandidateEntry
+        ? (slope === 'DESC' ? '1D下降线' : (slope === 'ASC' ? '1D上升线' : '1D趋势线'))
+        : '1D兜底线';
     } else if (isCandidateEntry) {
       intervalLabel = slope === 'DESC' ? '15m下降线' : (slope === 'ASC' ? '15m上升线' : '15m入场线');
     } else {

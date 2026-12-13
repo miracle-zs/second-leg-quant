@@ -62,7 +62,10 @@ class TestTrendlineMatchingAndSelection(unittest.TestCase):
         chosen = bpc.select_best_position_trendline(lines, current_time=now)
         self.assertIsNotNone(chosen)
         self.assertEqual(chosen["id"], "FRESH_15M")
-        self.assertIsNone(bpc.select_best_position_trendline([lines[0], lines[1]], current_time=now))
+        self.assertIsNone(bpc.select_best_position_trendline([lines[0]], current_time=now))
+        daily_chosen = bpc.select_best_position_trendline([lines[0], lines[1]], current_time=now)
+        self.assertIsNotNone(daily_chosen)
+        self.assertEqual(daily_chosen["id"], "1D_LINE")
 
     def test_tv_log_resistance_overflow_guard(self):
         with self.assertRaises(ValueError):

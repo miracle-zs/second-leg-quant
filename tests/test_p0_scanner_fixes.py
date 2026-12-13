@@ -295,7 +295,7 @@ class TestTVTrendlineEngineFixes(unittest.TestCase):
         self.assertAlmostEqual(res_shifted["prev_res"], 50.0, places=5)
         self.assertAlmostEqual(res_shifted["res_price"], 25.0, places=5)
 
-    def test_is_valid_15m_trendline_enforces_anchor_recency_even_with_server_update_time(self) -> None:
+    def test_is_valid_15m_trendline_allows_unexpired_lines_and_supports_optional_max_age(self) -> None:
         now_ts = 1_800_000_000.0
         ancient_anchor_recent_edit = {
             "id": "OLD",
@@ -304,7 +304,18 @@ class TestTVTrendlineEngineFixes(unittest.TestCase):
             "t2": now_ts - 80 * 3600,
             "server_update_time": now_ts - 60,
         }
-        self.assertFalse(tve.is_valid_15m_trendline(ancient_anchor_recent_edit, current_time=now_ts))
+        self.assertTrue(tve.is_valid_15m_trendline(ancient_anchor_recent_edit, current_time=now_ts))
+        self.assertFalse(
+            tve.is_valid_15m_trendline(ancient_anchor_recent_edit, current_time=now_ts, max_age_hours=72.0)
+        )
+        daily_line = {
+            "id": "DAILY1",
+            "interval": "1D",
+            "t1": now_ts - 86400 * 30,
+            "t2": now_ts - 86400 * 10,
+            "server_update_time": now_ts - 86400 * 5,
+        }
+        self.assertTrue(tve.is_valid_15m_trendline(daily_line, current_time=now_ts))
 
     def test_get_chart_token_single_flight_and_drawings_cache_and_schema_guard(self) -> None:
         calls = {"tok": 0}
