@@ -84,9 +84,7 @@
     const countEl = global.document.getElementById('kpi-review-count');
     const avgScoreEl = global.document.getElementById('kpi-avg-score');
     const avgGradeEl = global.document.getElementById('kpi-avg-grade');
-    const latestScoreEl = global.document.getElementById('kpi-latest-score');
-    const latestGradeEl = global.document.getElementById('kpi-latest-grade');
-    const latestMetaEl = global.document.getElementById('kpi-latest-meta');
+    const passSummaryEl = global.document.getElementById('kpi-pass-summary');
 
     const count = stats && isFiniteNum(stats.count) ? Number(stats.count) : allReviews.length;
     if (countEl) countEl.textContent = `${count} 天`;
@@ -97,32 +95,22 @@
       const gm = gradeMeta(avgGrade);
       avgScoreEl.textContent = avg.toFixed(1);
       if (avgGradeEl) {
-        avgGradeEl.textContent = gm.grade;
-        avgGradeEl.className = `px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono font-semibold ${gm.badgeCls}`;
+        avgGradeEl.textContent = `${gm.grade} 级`;
+        avgGradeEl.className = `px-1.5 py-0.5 rounded-[3px] border text-[11px] font-mono font-bold ${gm.badgeCls}`;
       }
     } else if (avgScoreEl) {
       avgScoreEl.textContent = '--';
       if (avgGradeEl) avgGradeEl.className = 'hidden';
     }
 
-    const latest = allReviews[0] || null;
-    if (latest && latestScoreEl) {
-      const gm = gradeMeta(latest.grade);
-      latestScoreEl.textContent = String(latest.total_score);
-      if (latestGradeEl) {
-        latestGradeEl.textContent = gm.grade;
-        latestGradeEl.className = `px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono font-semibold ${gm.badgeCls}`;
+    if (passSummaryEl) {
+      if (allReviews.length > 0) {
+        const passCount = allReviews.filter((r) => Number(r.total_score) >= 70).length;
+        const lowCount = allReviews.length - passCount;
+        passSummaryEl.innerHTML = `<span class="text-[#38d99f]">达标 ${passCount}</span> <span class="text-[#324055]">·</span> <span class="${lowCount > 0 ? 'text-[#f8717e]' : 'text-[#7f91a8]'}">低分 ${lowCount}</span>`;
+      } else {
+        passSummaryEl.textContent = '--';
       }
-      const m = latest.metrics || {};
-      const pnlStr = isFiniteNum(m.net_pnl) ? formatSignedUsd(Number(m.net_pnl)) : '--';
-      const pnlCls = isFiniteNum(m.net_pnl) && Number(m.net_pnl) >= 0 ? 'text-[#38d99f]' : 'text-[#f8717e]';
-      if (latestMetaEl) {
-        latestMetaEl.innerHTML = `${escapeHtml(latest.review_date)} · 净盈亏 <span class="${pnlCls}">${escapeHtml(pnlStr)}</span>`;
-      }
-    } else if (latestScoreEl) {
-      latestScoreEl.textContent = '--';
-      if (latestGradeEl) latestGradeEl.className = 'hidden';
-      if (latestMetaEl) latestMetaEl.textContent = '--';
     }
   }
 
@@ -172,6 +160,16 @@
         maintainAspectRatio: false,
         animation: false,
         interaction: { mode: 'index', intersect: false },
+        onClick: (_event, elements) => {
+          if (!Array.isArray(elements) || elements.length === 0) return;
+          const idx = elements[0].index;
+          const target = scoreTrend[idx];
+          if (target && target.review_date) {
+            activeDate = String(target.review_date);
+            renderDateList();
+            renderDetailPanel();
+          }
+        },
         plugins: {
           legend: { display: false },
           tooltip: {
@@ -289,15 +287,15 @@
       const pct = Math.max(0, Math.min(100, (score / max) * 100));
       const barCls = pct >= 80 ? 'bg-[#22c58b]' : (pct >= 60 ? 'bg-[#f0b429]' : 'bg-[#f25565]');
       const valCls = pct >= 80 ? 'text-[#38d99f]' : (pct >= 60 ? 'text-[#f5c451]' : 'text-[#f8717e]');
-      return `<div class="ledger-cell px-4 py-3 flex flex-col justify-between gap-2">
+      return `<div class="review-score-card">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-medium text-[#cbd5e1]">${escapeHtml(dim.label || fallbackLabel)}</span>
-          <span class="font-mono text-xs font-bold tabular-nums ${valCls}">${score}<span class="text-[#647894] font-normal">/${max}</span></span>
+          <span class="text-xs font-semibold text-[#f1f5f9]">${escapeHtml(dim.label || fallbackLabel)}</span>
+          <span class="font-mono text-xs font-bold tabular-nums ${valCls}">${score}<span class="text-[#647894] font-normal"> / ${max}</span></span>
         </div>
         <div class="h-1.5 w-full rounded-[2px] bg-[#192231] overflow-hidden">
           <div class="h-full ${barCls}" style="width: ${pct.toFixed(0)}%"></div>
         </div>
-        <p class="text-[11px] leading-relaxed text-[#9fb0c5]">${escapeHtml(dim.note || '--')}</p>
+        <p class="text-xs leading-relaxed text-[#9fb0c5]">${escapeHtml(dim.note || '--')}</p>
       </div>`;
     }).join('');
 
@@ -338,13 +336,15 @@
                 const entryP = isFiniteNum(t.entry_price) ? `$${formatCryptoPrice(Number(t.entry_price))}` : '--';
                 const exitP = isFiniteNum(t.exit_price) ? `$${formatCryptoPrice(Number(t.exit_price))}` : '--';
                 const timeRange = [t.entry_time ? t.entry_time.slice(11, 16) : '', t.closed_at ? t.closed_at.slice(11, 16) : ''].filter(Boolean).join('→');
-                const tagStr = t.tag ? `${vm.label} · ${t.tag}` : vm.label;
-                return `<tr class="hover:bg-[#121822]/80">
-                  <td class="px-3.5 py-2.5 font-mono tabular-nums text-[11px] text-[#9fb0c5]">
+                const tagHtml = t.tag
+                  ? `<div class="text-[11px] text-[#9fb0c5] leading-relaxed mt-1">${escapeHtml(t.tag)}</div>`
+                  : '';
+                return `<tr class="hover:bg-[#121822]/80 review-trade-row">
+                  <td class="px-3.5 py-2.5 font-mono tabular-nums text-[11px] text-[#9fb0c5] whitespace-nowrap">
                     <div class="text-[#cbd5e1] font-semibold">${escapeHtml(t.order_no || '--')}</div>
                     <div>${escapeHtml(timeRange || '--')}</div>
                   </td>
-                  <td class="px-3 py-2.5">
+                  <td class="px-3 py-2.5 whitespace-nowrap">
                     <div class="flex items-center gap-1.5">
                       <button type="button" class="btn-review-kline sym-kline-trigger font-mono font-bold text-[#f1f5f9] hover:text-[#8ab8ff]" data-sym="${escapeHtml(t.symbol)}" title="查看 ${escapeHtml(t.symbol)} K线与信号点">
                         <span>${escapeHtml(t.symbol)}</span>
@@ -353,9 +353,15 @@
                       <span class="px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono ${sideCls}">${escapeHtml(t.side)}</span>
                     </div>
                   </td>
-                  <td class="px-3 py-2.5 text-right font-mono tabular-nums text-[11px] text-[#cbd5e1]">${escapeHtml(entryP)} → ${escapeHtml(exitP)}</td>
-                  <td class="px-3 py-2.5 text-right font-mono tabular-nums font-semibold ${npCls}">${escapeHtml(npStr)}${escapeHtml(pctStr)}</td>
-                  <td class="px-3 py-2.5"><span class="px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono ${vm.cls}">${escapeHtml(tagStr)}</span></td>
+                  <td class="px-3 py-2.5 text-right font-mono tabular-nums text-[11px] text-[#cbd5e1] review-trade-price">${escapeHtml(entryP)} <span class="text-[#647894]">→</span> ${escapeHtml(exitP)}</td>
+                  <td class="px-3 py-2.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${npCls}">
+                    <div>${escapeHtml(npStr)}</div>
+                    ${pctStr ? `<div class="text-[10px] font-normal text-[#9fb0c5]">${escapeHtml(pctStr.trim().replace(/^\(|\)$/g, ''))}</div>` : ''}
+                  </td>
+                  <td class="px-3 py-2.5 review-verdict-cell">
+                    <span class="inline-flex items-center px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono font-semibold whitespace-nowrap ${vm.cls}">${escapeHtml(vm.label)}</span>
+                    ${tagHtml}
+                  </td>
                   <td class="px-3.5 py-2.5 text-[#cbd5e1] leading-relaxed">${escapeHtml(t.comment || '')}</td>
                 </tr>`;
               }).join('')}
@@ -368,60 +374,89 @@
       ? `信号 ${Number(m.signals_total)} (破位 ${Number(m.signals_breakout_15m || 0)} · 共振 ${Number(m.signals_five_tf || 0)})`
       : '';
 
+    const metricChips = [
+      `<span class="review-metric-chip font-mono tabular-nums"><span class="text-[#7f91a8] font-sans">净盈亏</span><strong class="${pnlCls}">${escapeHtml(pnlVal === null ? '--' : formatSignedUsd(pnlVal))}</strong></span>`,
+    ];
+    if (realizedVal !== null) {
+      metricChips.push(`<span class="review-metric-chip font-mono tabular-nums"><span class="text-[#7f91a8] font-sans">已实现</span><span class="text-[#cbd5e1]">${escapeHtml(formatSignedUsd(realizedVal))}</span></span>`);
+    }
+    if (feeVal !== null) {
+      metricChips.push(`<span class="review-metric-chip font-mono tabular-nums"><span class="text-[#7f91a8] font-sans">手续费</span><span class="text-[#cbd5e1]">$${escapeHtml(feeVal.toFixed(2))}</span></span>`);
+    }
+    if (isFiniteNum(m.orders_count) && Number(m.orders_count) > 0) {
+      metricChips.push(`<span class="review-metric-chip font-mono tabular-nums"><span class="text-[#7f91a8] font-sans">委托</span><span class="text-[#cbd5e1]">${Number(m.orders_count)} 笔</span></span>`);
+    }
+    if (isFiniteNum(m.trades_count)) {
+      metricChips.push(`<span class="review-metric-chip font-mono tabular-nums"><span class="text-[#7f91a8] font-sans">结算</span><span class="text-[#cbd5e1]">${Number(m.trades_count)} 轮 (${Number(m.wins || 0)}胜/${Number(m.losses || 0)}负)</span></span>`);
+    }
+    if (signalCountText) {
+      metricChips.push(`<span class="review-metric-chip font-mono tabular-nums text-[#9fb0c5]">${escapeHtml(signalCountText)}</span>`);
+    }
+
     panel.innerHTML = `
-      <div class="ledger-frame overflow-hidden">
+      <section class="review-hero-summary">
         <div class="px-4 py-3 bg-[#121822] border-b border-[#222b38] flex flex-wrap items-center justify-between gap-3">
-          <div class="space-y-1">
-            <div class="flex flex-wrap items-center gap-2">
-              <h2 class="text-base font-bold font-mono text-[#f1f5f9]">${escapeHtml(formatDateWithWeekday(current.review_date))}</h2>
-              <span class="px-2 py-0.5 rounded-[3px] border text-xs font-mono font-bold ${gm.badgeCls}">${escapeHtml(gm.grade)} 级 · ${escapeHtml(String(current.total_score))} 分</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-[#9fb0c5]">
-              <span>当日净盈亏 <strong class="${pnlCls}">${escapeHtml(pnlVal === null ? '--' : formatSignedUsd(pnlVal))}</strong></span>
-              ${realizedVal !== null ? `<span>已实现 ${escapeHtml(formatSignedUsd(realizedVal))}</span>` : ''}
-              ${feeVal !== null ? `<span>手续费 $${escapeHtml(feeVal.toFixed(2))}</span>` : ''}
-              ${isFiniteNum(m.orders_count) && Number(m.orders_count) > 0 ? `<span>当日委托 ${Number(m.orders_count)} 笔</span>` : ''}
-              ${isFiniteNum(m.trades_count) ? `<span>平仓结算 ${Number(m.trades_count)} 轮 (${Number(m.wins || 0)}胜/${Number(m.losses || 0)}负)</span>` : ''}
-              ${signalCountText ? `<span>${escapeHtml(signalCountText)}</span>` : ''}
-            </div>
+          <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h2 class="text-base font-bold font-mono text-[#f1f5f9]">${escapeHtml(formatDateWithWeekday(current.review_date))}</h2>
+            <span class="text-[11px] font-mono tabular-nums text-[#7f91a8]">更新于 ${escapeHtml(String(current.updated_at || '').slice(0, 16).replace('T', ' '))}</span>
           </div>
-          <div class="text-right font-mono tabular-nums">
+          <div class="flex items-center gap-2.5 font-mono tabular-nums">
+            <span class="px-2 py-0.5 rounded-[3px] border text-xs font-bold ${gm.badgeCls}">${escapeHtml(gm.grade)} 级</span>
             <div class="text-2xl font-bold leading-none text-[#f1f5f9]">${escapeHtml(String(current.total_score))}<span class="text-xs font-normal text-[#7f91a8]"> / 100</span></div>
-            <div class="text-[10px] text-[#7f91a8] mt-1">更新于 ${escapeHtml(String(current.updated_at || '').slice(0, 16).replace('T', ' '))}</div>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 bg-[#222b38] gap-px border-b border-[#222b38]">
+        <div class="px-4 py-2.5 bg-[#0e131b] border-b border-[#1c2532] flex flex-wrap items-center gap-1.5">
+          ${metricChips.join('')}
+        </div>
+
+        <div class="review-briefing-split">
+          <div class="review-summary-pane" style="border-left-color: ${gm.accentHex};">
+            <div class="text-[11px] font-semibold tracking-wide text-[#9fb0c5] mb-1.5">今日总评</div>
+            <p class="prose-measure text-[13px] leading-relaxed text-[#f1f5f9]">${escapeHtml(current.summary || '')}</p>
+          </div>
+          <div class="review-action-pane">
+            <div class="text-[11px] font-semibold tracking-wide text-[#f5c451] mb-2">明日纪律执行清单</div>
+            <ol class="space-y-2 text-xs text-[#f1f5f9] leading-relaxed">
+              ${actionItems.length > 0
+                ? actionItems.map((act, idx) => `<li class="flex items-start gap-2"><span class="px-1.5 py-0.5 rounded-[3px] bg-[#192231] border border-[#f0b429]/35 font-mono text-[10px] font-semibold text-[#f5c451] shrink-0">${idx + 1}</span><span>${escapeHtml(act)}</span></li>`).join('')
+                : '<li class="text-[#7f91a8]">暂无附加行动项</li>'}
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <section class="ledger-frame overflow-hidden">
+        <div class="px-4 py-2.5 bg-[#121822] border-b border-[#222b38] flex items-center justify-between gap-2">
+          <h3 class="section-heading">四维纪律拆解</h3>
+          <span class="text-[11px] font-mono text-[#7f91a8]">入场 30 · 风控 30 · 保本 20 · 频次 20</span>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 bg-[#222b38] gap-px">
           ${scoreCardsHtml}
         </div>
+      </section>
 
-        <div class="px-4 py-3 bg-[#0e131b] border-l-4" style="border-left-color: ${gm.accentHex};">
-          <div class="text-[11px] font-mono uppercase tracking-wider text-[#7f91a8] mb-1">今日总评</div>
-          <p class="prose-measure text-[13px] leading-relaxed text-[#f1f5f9]">${escapeHtml(current.summary || '')}</p>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <section class="ledger-frame overflow-hidden">
-          <div class="px-3.5 py-2 bg-[#22c58b]/10 border-b border-[#22c58b]/25 flex items-center justify-between">
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <section class="ledger-frame review-accent-good overflow-hidden">
+          <div class="px-4 py-2.5 bg-[#121822] border-b border-[#1c2532] flex items-center justify-between">
             <h3 class="section-heading text-[#38d99f]">做得好的亮点</h3>
-            <span class="text-[10px] font-mono text-[#38d99f]/80">${highlights.length} 项</span>
+            <span class="text-[11px] font-mono text-[#7f91a8]">${highlights.length} 项</span>
           </div>
-          <ul class="prose-measure p-3.5 space-y-2 text-xs text-[#cbd5e1] leading-relaxed">
+          <ul class="prose-measure p-4 review-list-items text-xs text-[#cbd5e1] leading-relaxed">
             ${highlights.length > 0
-              ? highlights.map((h) => `<li class="flex items-start gap-2"><span class="text-[#38d99f] font-mono mt-0.5">+</span><span>${escapeHtml(h)}</span></li>`).join('')
+              ? highlights.map((h) => `<li class="flex items-start gap-2"><span class="text-[#38d99f] font-mono font-bold mt-0.5">+</span><span>${escapeHtml(h)}</span></li>`).join('')
               : '<li class="text-[#7f91a8]">暂无亮点记录</li>'}
           </ul>
         </section>
 
-        <section class="ledger-frame overflow-hidden">
-          <div class="px-3.5 py-2 bg-[#f25565]/10 border-b border-[#f25565]/25 flex items-center justify-between">
+        <section class="ledger-frame review-accent-bad overflow-hidden">
+          <div class="px-4 py-2.5 bg-[#121822] border-b border-[#1c2532] flex items-center justify-between">
             <h3 class="section-heading text-[#f8717e]">主要失误与扣分项</h3>
-            <span class="text-[10px] font-mono text-[#f8717e]/80">${mistakes.length} 项</span>
+            <span class="text-[11px] font-mono text-[#7f91a8]">${mistakes.length} 项</span>
           </div>
-          <ul class="prose-measure p-3.5 space-y-2 text-xs text-[#cbd5e1] leading-relaxed">
+          <ul class="prose-measure p-4 review-list-items text-xs text-[#cbd5e1] leading-relaxed">
             ${mistakes.length > 0
-              ? mistakes.map((mk) => `<li class="flex items-start gap-2"><span class="text-[#f8717e] font-mono mt-0.5">!</span><span>${escapeHtml(mk)}</span></li>`).join('')
+              ? mistakes.map((mk) => `<li class="flex items-start gap-2"><span class="text-[#f8717e] font-mono font-bold mt-0.5">!</span><span>${escapeHtml(mk)}</span></li>`).join('')
               : '<li class="text-[#7f91a8]">当日无明显纪律扣分项</li>'}
           </ul>
         </section>
@@ -430,19 +465,9 @@
       <section class="ledger-frame overflow-hidden">
         <div class="px-4 py-2.5 bg-[#121822] border-b border-[#222b38] flex items-center justify-between gap-2">
           <h3 class="section-heading">重点单据逐笔复盘</h3>
+          <span class="text-[11px] font-mono text-[#7f91a8]">${tradeNotes.length} 组</span>
         </div>
         ${tradesHtml}
-      </section>
-
-      <section class="ledger-frame overflow-hidden">
-        <div class="px-4 py-2 bg-[#121822] border-b border-[#222b38]">
-          <h3 class="section-heading text-[#f5c451]">明日纪律执行清单</h3>
-        </div>
-        <ol class="prose-measure p-3.5 space-y-2 text-xs text-[#f1f5f9] leading-relaxed">
-          ${actionItems.length > 0
-            ? actionItems.map((act, idx) => `<li class="flex items-start gap-2.5"><span class="px-1.5 py-0.5 rounded-[3px] bg-[#192231] border border-[#283446] font-mono text-[10px] text-[#f5c451] shrink-0">${idx + 1}</span><span>${escapeHtml(act)}</span></li>`).join('')
-            : '<li class="text-[#7f91a8]">暂无附加行动项</li>'}
-        </ol>
       </section>
     `;
   }

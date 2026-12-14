@@ -365,6 +365,132 @@ html::-webkit-scrollbar-track,
   box-shadow: 0 12px 28px -6px rgba(0, 0, 0, 0.65);
 }
 
+/* Daily Review Redesigned Layout Primitives */
+.review-overview-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  background-color: var(--border-hairline);
+  gap: 1px;
+}
+
+.review-workspace-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.review-avg-score {
+  font-size: 28px;
+  line-height: 1;
+}
+
+.review-trend-wrap {
+  position: relative;
+  height: 108px;
+  width: 100%;
+}
+
+.review-date-scroll {
+  max-height: 72vh;
+  overflow-y: auto;
+}
+
+.review-hero-summary {
+  background-color: var(--bg-plate);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.review-metric-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.review-briefing-split {
+  display: grid;
+  grid-template-columns: 1fr;
+}
+
+.review-summary-pane {
+  padding: 14px 16px;
+  background-color: var(--bg-plate);
+  border-left-width: 4px;
+  border-left-style: solid;
+}
+
+.review-action-pane {
+  padding: 14px 16px;
+  background-color: rgba(240, 180, 41, 0.045);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.review-score-card {
+  background-color: var(--bg-plate);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.review-accent-good {
+  border-top: 2px solid var(--sig-emerald);
+}
+
+.review-accent-bad {
+  border-top: 2px solid var(--sig-crimson);
+}
+
+.review-list-items > li + li {
+  margin-top: 10px;
+}
+
+.review-verdict-cell {
+  min-width: 132px;
+}
+
+.review-trade-row > td {
+  vertical-align: top;
+}
+
+.review-trade-price {
+  white-space: nowrap;
+}
+
+@media (min-width: 1024px) {
+  .review-overview-grid {
+    grid-template-columns: minmax(220px, 3fr) 9fr;
+  }
+
+  .review-workspace-grid {
+    grid-template-columns: minmax(230px, 3fr) 9fr;
+  }
+
+  .review-briefing-split {
+    grid-template-columns: 7fr 5fr;
+  }
+
+  .review-action-pane {
+    border-top: 0;
+    border-left: 1px solid var(--border-subtle);
+  }
+
+  .review-sidebar-sticky {
+    position: sticky;
+    top: 12px;
+  }
+}
+
 a[data-tv-layout-link][data-tv-pending="loading"] {
   opacity: 0.78;
   cursor: progress;

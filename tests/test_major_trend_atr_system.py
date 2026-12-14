@@ -2119,9 +2119,9 @@ RV.applyPayload({
 });
 assert.strictEqual(getEl('kpi-review-count').textContent, '2 天');
 assert.strictEqual(getEl('kpi-avg-score').textContent, '68.5');
-assert.strictEqual(getEl('kpi-latest-score').textContent, '85');
+assert.ok(getEl('kpi-pass-summary').innerHTML.includes('达标 1') && getEl('kpi-pass-summary').innerHTML.includes('低分 1'));
 assert.ok(getEl('review-date-list').innerHTML.includes('2026-12-07') && getEl('review-date-list').innerHTML.includes('2026-12-06'));
-assert.ok(getEl('review-detail-panel').innerHTML.includes('ORD-062') && getEl('review-detail-panel').innerHTML.includes('btn-review-kline') && getEl('review-detail-panel').innerHTML.includes('明日纪律执行清单'));
+assert.ok(getEl('review-detail-panel').innerHTML.includes('ORD-062') && getEl('review-detail-panel').innerHTML.includes('btn-review-kline') && getEl('review-detail-panel').innerHTML.includes('明日纪律执行清单') && getEl('review-detail-panel').innerHTML.includes('85'));
 RV.setLowScoreFilter(true);
 assert.ok(getEl('review-date-list').innerHTML.includes('2026-12-06') && !getEl('review-date-list').innerHTML.includes('2026-12-07'), 'Low-score filter must keep only <70 review days');
 console.log('NODE_VM_OK');

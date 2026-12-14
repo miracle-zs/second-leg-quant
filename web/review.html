@@ -85,66 +85,53 @@
       <div id="review-load-status" role="status" aria-live="polite" class="ledger-frame px-4 py-3 text-xs text-[#9fb0c5] font-sans">正在读取每日复盘归档…</div>
 
       <section id="review-workspace" aria-label="每日复盘总览与记录" class="space-y-3" hidden>
-        <!-- Top Discipline Overview + Score vs PnL Trend -->
+        <!-- Compact Top Discipline Ribbon + Score vs PnL Trend -->
         <section aria-label="纪律评分总览与走势" class="ledger-frame overflow-hidden">
-          <div class="grid grid-cols-1 lg:grid-cols-12 bg-[#222b38] gap-px">
-            <div class="lg:col-span-5 grid grid-cols-1 sm:grid-cols-3 bg-[#222b38] gap-px">
-              <div class="ledger-cell px-4 py-3.5 flex flex-col justify-between gap-2">
-                <span class="font-medium text-xs text-[#9fb0c5]">累计复盘天数</span>
-                <div id="kpi-review-count" class="text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none">--</div>
-                <div class="text-[11px] font-sans text-[#7f91a8] border-t border-[#1c2532] pt-2">
-                  S≥90 · A≥80 · B≥70 · C≥60
-                </div>
-              </div>
-              <div class="ledger-cell px-4 py-3.5 flex flex-col justify-between gap-2">
+          <div class="review-overview-grid">
+            <div class="ledger-cell px-4 py-3 flex flex-col justify-between gap-2">
+              <div class="flex items-center justify-between gap-2">
                 <span class="font-medium text-xs text-[#9fb0c5]">平均纪律评分</span>
-                <div class="flex items-baseline gap-2">
-                  <span id="kpi-avg-score" class="text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none">--</span>
-                  <span id="kpi-avg-grade" class="px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono font-semibold hidden">--</span>
-                </div>
-                <div class="text-[11px] font-sans text-[#7f91a8] border-t border-[#1c2532] pt-2">
-                  入场30 · 风控30 · 保本20 · 频次20
-                </div>
+                <button type="button" class="info-tip-btn" aria-label="评分等级与权重说明" aria-expanded="false" data-tip="等级标准：S≥90 · A≥80 · B≥70 · C≥60 · D<60。四维满分：入场30 · 风控30 · 保本20 · 频次20。">?</button>
               </div>
-              <div class="ledger-cell px-4 py-3.5 flex flex-col justify-between gap-2">
-                <span class="font-medium text-xs text-[#9fb0c5]">最新一日表现</span>
-                <div class="flex items-baseline gap-2">
-                  <span id="kpi-latest-score" class="text-2xl font-bold font-mono text-[#f1f5f9] tabular-nums leading-none">--</span>
-                  <span id="kpi-latest-grade" class="px-1.5 py-0.5 rounded-[3px] border text-[10px] font-mono font-semibold hidden">--</span>
-                </div>
-                <div id="kpi-latest-meta" class="text-[11px] font-mono tabular-nums text-[#9fb0c5] border-t border-[#1c2532] pt-2">--</div>
+              <div class="flex items-baseline gap-2">
+                <span id="kpi-avg-score" class="review-avg-score font-bold font-mono text-[#f1f5f9] tabular-nums tracking-tight">--</span>
+                <span id="kpi-avg-grade" class="px-1.5 py-0.5 rounded-[3px] border text-[11px] font-mono font-bold hidden">--</span>
+              </div>
+              <div class="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#9fb0c5] border-t border-[#1c2532] pt-2">
+                <span>已复盘 <strong id="kpi-review-count" class="text-[#f1f5f9]">--</strong></span>
+                <span id="kpi-pass-summary" class="text-[#7f91a8]">--</span>
               </div>
             </div>
 
-            <div class="lg:col-span-7 bg-[#0e131b] px-4 py-3 flex flex-col justify-between">
-              <div class="flex items-center justify-between gap-2 mb-2">
+            <div class="bg-[#0e131b] px-4 py-2.5 flex flex-col justify-between">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                 <h2 class="section-heading">纪律评分 × 当日净盈亏走势</h2>
                 <div class="flex items-center gap-3 text-[11px] font-mono text-[#9fb0c5]">
-                  <span class="inline-flex items-center gap-1"><span class="w-2 h-0.5 bg-[#f0b429]"></span>评分 (0-100)</span>
+                  <span class="inline-flex items-center gap-1"><span class="w-2.5 h-0.5 bg-[#f0b429]"></span>评分 (0-100)</span>
                   <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-[2px] bg-[#22c58b]/70"></span>净盈亏 (U)</span>
                 </div>
               </div>
-              <div class="relative h-[136px] w-full">
+              <div class="review-trend-wrap">
                 <canvas id="review-trend-chart" aria-label="每日复盘评分与盈亏走势图"></canvas>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- Two-Column Workspace: Left Date Archive + Right Day Report -->
-        <section class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
-          <aside aria-label="历史复盘日期列表" class="lg:col-span-4 xl:col-span-3 ledger-frame overflow-hidden">
+        <!-- Two-Column Workspace: Sticky Left Date Archive + Right Structured Day Briefing -->
+        <section class="review-workspace-grid">
+          <aside aria-label="历史复盘日期列表" class="ledger-frame overflow-hidden review-sidebar-sticky">
             <div class="px-3.5 py-2.5 bg-[#121822] border-b border-[#222b38] flex items-center justify-between gap-2">
-              <h2 class="section-heading">复盘档案日期</h2>
+              <h2 class="section-heading">复盘档案</h2>
               <div role="group" aria-label="按评分筛选" class="inline-flex items-center divide-x divide-[#283446] border border-[#283446] rounded-[4px] overflow-hidden bg-[#0b0e13] text-[11px]">
                 <button id="btn-filter-all" type="button" aria-pressed="true" class="review-filter-btn seg-btn">全部</button>
                 <button id="btn-filter-low" type="button" aria-pressed="false" class="review-filter-btn seg-btn">低分 &lt;70</button>
               </div>
             </div>
-            <div id="review-date-list" class="divide-y divide-[#1c2532] max-h-[68vh] overflow-y-auto custom-scrollbar"></div>
+            <div id="review-date-list" class="divide-y divide-[#1c2532] review-date-scroll custom-scrollbar"></div>
           </aside>
 
-          <article id="review-detail-panel" aria-label="单日复盘详情报告" class="lg:col-span-8 xl:col-span-9 space-y-3"></article>
+          <article id="review-detail-panel" aria-label="单日复盘详情报告" class="space-y-4"></article>
         </section>
       </section>
     </main>
