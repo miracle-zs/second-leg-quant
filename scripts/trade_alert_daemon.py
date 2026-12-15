@@ -743,7 +743,7 @@ class TradeAlertDaemon:
             f1_checked_in_iteration = False
             f1_had_error = False
 
-            # --- 1m 收盘窗口：Feature 1 五周期趋势共振 (4h/1h/15m/5m/1m, 不含 1d；全量落库，仅同向持仓推告警) + 持仓 1m 交叉止盈开关 ---
+            # --- 1m 收盘窗口：Feature 1 五周期趋势共振 (4h/1h/15m/5m/1m, 不含 1d；全量落库供展示，已关闭微信推送) + 持仓 1m 交叉止盈开关 ---
             if seconds_into_1m >= 6 and self.last_evaluated_1m_bucket != bucket_1m:
                 f1_status: dict[str, Any] = {}
                 check_feature_1_resonance(
@@ -922,7 +922,7 @@ class TradeAlertDaemon:
             f"[{atr_cfg['atr_activation_min_pct']}%~{atr_cfg['atr_activation_max_pct']}%], "
             f"× {atr_cfg['atr_lock_mult']} 锁利 [{atr_cfg['atr_lock_min_pct']}%~{atr_cfg['atr_lock_max_pct']}%]"
         )
-        logger.info("   • 五周期共振信号 (4h/1h/15m/5m/1m, 不含 1d): 每 1m 收盘+6s 落库 (仅同标的同方向持仓推告警)")
+        logger.info("   • 五周期共振信号 (4h/1h/15m/5m/1m, 不含 1d): 每 1m 收盘+6s 落库展示 (已关闭微信推送)")
         logger.info("   • 15m 突破入场 + 持仓 15m 破线硬止损 / 15m 非同向警戒: mm:00/15/30/45+10s")
         logger.info("   • 1h 大周期趋势离场警报 (1h EMA 非同向): 每小时整点 HH:00+10s")
         logger.info("   • ATR 移动保本刷新周期: 每 10 秒")

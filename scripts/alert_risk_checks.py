@@ -104,18 +104,6 @@ def _parse_optional_finite_float(val: Any) -> Optional[float]:
     return num
 
 
-def _load_candidate_pool(database: Path) -> Optional[list[dict[str, Any]]]:
-    snapshot = db_store.load_candidates(database)
-    if snapshot is None:
-        logger.warning(f"观察池快照尚未生成: {database}")
-        return None
-    _, payload_json = snapshot
-    payload = json.loads(payload_json)
-    if not isinstance(payload, list):
-        raise ValueError(f"Invalid candidate_snapshot payload type: {type(payload).__name__}")
-    return payload
-
-
 def _round_stop_price(raw_price: float) -> float:
     rounded = round(raw_price, 8)
     return rounded if rounded > 0 else float(f"{raw_price:.8g}")
@@ -308,9 +296,9 @@ def check_feature_1_resonance(
     - 全部 5 周期均为 BEAR → 触发五周期空头共振 (SHORT)
     - 仅在边缘切换 (`NONE/反向 -> LONG/SHORT`) 时记录事件到 `signal_events` 与状态快照；
       任一周期破坏共振后再次集齐 5 周期共振时重新触发。
-    - 告警降噪约束：仅当当前存在**同标的且同方向**的活跃持仓 (`(sym, curr_state)`) 时发送 Server酱通知；
-      空仓、不同标的或反方向持仓时照常落库与更新前端展示数据，但静默不推送通知。
-    - 冷启动首次初始化仅记录当前共振基线，不发送历史打扰通知。
+    - 告警降噪约束：已关闭五周期共振微信推送；触发时照常记录到 `signal_events` 与状态快照供前端驾驶舱与图表展示，
+      始终静默不调用 Server酱推送，并固定返回 `[]`。
+    - 冷启动首次初始化仅记录当前共振基线，不写入开单事件或发送打扰通知。
     """
     raw_watchlist = watchlist if watchlist is not None else get_watchlist_symbols()
     normalized_watchlist: list[str] = []
@@ -464,38 +452,12 @@ def check_feature_1_resonance(
     if not pending_alerts:
         return []
 
-    db_target = Path(database_path) if database_path is not None else state_store.database
-    resolved_positions = (
-        list(open_positions)
-        if open_positions is not None
-        else (db_store.load_open_positions(db_target) if db_target.exists() else [])
-    )
-    active_positions_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-    for pos in resolved_positions:
-        pos_sym = normalize_futures_symbol(str(pos.get("symbol") or ""))
-        if pos_sym:
-            active_positions_by_key[(pos_sym, normalize_position_side(pos.get("side")))] = dict(pos)
-
-    snapshot_by_sym: dict[str, dict[str, Any]] = {}
-    if db_target.exists():
-        candidates = _load_candidate_pool(db_target)
-        if candidates:
-            for c in candidates:
-                if isinstance(c, dict) and isinstance(c.get("symbol"), str):
-                    s_norm = normalize_futures_symbol(c["symbol"])
-                    if s_norm:
-                        snapshot_by_sym[s_norm] = c
-
     recorded_items: list[tuple[str, str, str, str, dict[str, Any]]] = []
-    alerted_list: list[dict[str, Any]] = []
 
     for sym, curr_state, prev_state, tf_results in pending_alerts:
-        is_long = curr_state == "LONG"
         tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
-        tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
         bar_1m = tf_results["1m"]
         price_str = f"${format_alert_price(bar_1m['close'])}"
-        close_1m_time = get_beijing_time_str(float(bar_1m["close_time"]))
 
         event = {
             "symbol": sym,
@@ -516,57 +478,8 @@ def check_feature_1_resonance(
             "tv_link": tv_15m_link,
         }
 
-        matched_pos = active_positions_by_key.get((sym, curr_state))
-        if matched_pos is None:
-            recorded_items.append((sym, curr_state, now_str, tv_15m_link, event))
-            logger.info(f"📊 五周期共振已记录 (无同向持仓，静音不推告警): {sym} [{curr_state}] @ {price_str}")
-            continue
-
-        last_entry_price, last_entry_pnl_pct = _compute_last_entry_profit_pct(
-            matched_pos, float(bar_1m["close"]), curr_state
-        )
-        if last_entry_pnl_pct < _SCALE_IN_MIN_PROFIT_PCT:
-            recorded_items.append((sym, curr_state, now_str, tv_15m_link, event))
-            logger.info(
-                f"📊 五周期共振已记录 (距上次开仓浮盈 {last_entry_pnl_pct:+.2f}% < +{_SCALE_IN_MIN_PROFIT_PCT:.1f}%，静音不推告警): "
-                f"{sym} [{curr_state}] @ {price_str} (上次开仓 ${format_alert_price(last_entry_price)})"
-            )
-            continue
-
-        snap = snapshot_by_sym.get(sym, {})
-        atr_pct = _parse_optional_finite_float(snap.get("atr_1h_pct"))
-        act_pct = _parse_optional_finite_float(snap.get("atr_activation_pct"))
-        lock_pct = _parse_optional_finite_float(snap.get("atr_lock_pct"))
-        atr_line = ""
-        if atr_pct is not None:
-            be_part = (
-                f" (+{act_pct:.2f}% → +{lock_pct:.2f}%)"
-                if (act_pct is not None and lock_pct is not None)
-                else ""
-            )
-            atr_line = f"\n- **1h ATR**: `{atr_pct:.2f}%`{be_part}"
-
-        tf_short = " · ".join(
-            f"`{iv}` {'↑' if tf_results[iv]['direction'] == 'BULL' else '↓'}"
-            for iv, _ in _FIVE_TF_RESONANCE_SPECS
-        )
-        coin_side = _short_coin_side(sym, curr_state)
-        title = f"🔥 {coin_side} 五周期共振 {price_str}"
-
-        desp = f"""- **现价 / 距上次**: `{price_str}` (`{last_entry_pnl_pct:+.2f}%` · `{prev_state} → {curr_state}`)
-- **周期**: {tf_short}{atr_line}
-- **时间**: {_short_beijing_time(close_1m_time)}
-
-[15m 图表]({tv_15m_link}) · [1h 图表]({tv_1h_link})
-"""
-        if notifier.send_alert(title, desp):
-            recorded_items.append((sym, curr_state, now_str, tv_15m_link, event))
-            alerted_list.append(event)
-            logger.info(f"🔥 五周期共振同向持仓信号已推送: {sym} [{curr_state}] @ {price_str}")
-        else:
-            if status is not None:
-                status["had_error"] = True
-            logger.warning(f"Server酱发送失败，保留 {sym} 五周期共振 [{curr_state}] 待下轮重试。")
+        recorded_items.append((sym, curr_state, now_str, tv_15m_link, event))
+        logger.info(f"📊 五周期共振已记录 (已取消微信推送): {sym} [{curr_state}] @ {price_str}")
 
     if recorded_items:
         with state_store.transaction() as tx_conn:
@@ -607,7 +520,7 @@ def check_feature_1_resonance(
             state_store.save()
             db_store.record_signal_events(state_store.database, signal_rows, conn=tx_conn)
 
-    return alerted_list
+    return []
 
 
 def backfill_five_tf_resonance_signals(

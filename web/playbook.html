@@ -70,7 +70,7 @@
         <div class="ledger-cell p-4 space-y-1.5">
           <h2 class="text-base font-bold text-[#f1f5f9]">两类开单信号（多空双向）</h2>
           <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[60ch]">
-            ① 4h/1h/15m/5m/1m 五周期 EMA(5/10) 全同向共振（不含 1d）；② 15m 趋势线实体收盘破位（破下降线做多 / 破上升线做空）。
+            ① 4h/1h/15m/5m/1m 五周期 EMA(5/10) 全同向共振（不含 1d，仅落库图表展示）；② 15m 趋势线实体收盘破位（破下降线做多 / 破上升线做空，推送入场通知）。
           </p>
         </div>
 
@@ -85,7 +85,7 @@
       <!-- Four Entry Signal Diagrams -->
       <section aria-label="四种开单信号图解" class="space-y-2.5">
         <div class="flex items-center justify-between gap-2">
-          <h2 class="text-base font-semibold text-[#f1f5f9]">① 四种开单信号（满足任一即推送入场告警）</h2>
+          <h2 class="text-base font-semibold text-[#f1f5f9]">① 四种开单信号（15m 破位推告警 · 五周期共振仅看板记录）</h2>
           <span class="text-[11px] font-mono text-[#9fb0c5]">五周期共振 ×2 · 15m 趋势线 ×2</span>
         </div>
 
@@ -334,10 +334,10 @@
               <div class="space-y-1">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <h3 class="text-sm font-semibold text-[#f1f5f9]">五周期 EMA(5/10) 趋势共振</h3>
-                  <span class="font-sans text-[11px] text-[#9fb0c5]">边缘触发 · 无冷却</span>
+                  <span class="font-sans text-[11px] text-[#9fb0c5]">仅落库展示 · 已关推送</span>
                 </div>
                 <p class="text-xs leading-relaxed text-[#9fb0c5] max-w-[66ch]">
-                  对 BTC / ETH / ZEC 校验 <strong>4h / 1h / 15m / 5m / 1m</strong> 已收盘 K 线方向（<code>1d</code> 仅在驾驶舱作参考，不参与告警）：5 周期全多推做多信号，全空推做空信号；破坏后再次集齐立即重推。
+                  对 BTC / ETH / ZEC 校验 <strong>4h / 1h / 15m / 5m / 1m</strong> 已收盘 K 线方向（<code>1d</code> 仅在驾驶舱作参考）：5 周期全多记为多头共振，全空记为空头共振；自动写入时序图表并高亮卡片徽标，已关闭微信推送降噪。
                 </p>
               </div>
             </li>
