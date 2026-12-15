@@ -426,6 +426,8 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         ), patch.object(
             tad, "check_position_trend_misalignment", return_value=[]
         ) as mock_misalign, patch.object(
+            tad, "check_position_15m_volume_surge", return_value=[]
+        ) as mock_vol_surge, patch.object(
             tad, "check_feature_3_stop_loss", return_value=[]
         ) as mock_sl, patch.object(
             tad, "fetch_ticker_prices", return_value={}
@@ -436,11 +438,13 @@ class TestBidirectionalTrendlinesAndDaemon(unittest.TestCase):
         ):
             daemon.run_iteration(now=t_12_15)
             self.assertEqual(mock_f2.call_count, 1)
+            self.assertEqual(mock_vol_surge.call_count, 1)
             self.assertEqual([c.args[2] for c in mock_misalign.call_args_list], ["15m", "1h"])
             mock_sl.assert_not_called()
 
             daemon.run_iteration(now=t_12_30)
             self.assertEqual(mock_f2.call_count, 2)
+            self.assertEqual(mock_vol_surge.call_count, 2)
             self.assertEqual([c.args[2] for c in mock_misalign.call_args_list], ["15m", "1h", "15m"])
             mock_sl.assert_not_called()
 

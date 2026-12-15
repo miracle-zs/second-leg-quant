@@ -31,6 +31,8 @@ from binance_client import (  # noqa: E402
 import binance_position_client as bpc  # noqa: E402
 from config import (  # noqa: E402
     DEFAULT_TV_LAYOUT_ID,
+    DEFAULT_VOL_SURGE_15M_LOOKBACK,
+    DEFAULT_VOL_SURGE_15M_MULT,
     clean_symbol,
     compute_atr_trailing_params,
     get_atr_trailing_config,
@@ -239,6 +241,7 @@ def _get_cached_tf_trend_entry(
         "open_time": open_time,
         "close_time": close_time,
         "candle_time": candle_time,
+        "bars": list(bars),
         "bar_trends": [(int(bar["close_time"]), step[0]) for bar, step in zip(bars, series)],
     }
     # Only freeze into this bucket's cache once Binance has published this bucket's closed bar.
@@ -2254,6 +2257,213 @@ def check_position_1m_ema_cross_take_profit(
                     p.pop("ema_1m_cross_watch_since", None)
                     p["ema_1m_cross_triggered_at"] = ev["close_time"]
                     p["ema_1m_cross_triggered_bucket"] = ev["open_time"]
+                    dirty = True
+            if dirty:
+                pos_store.save()
+
+    return alerted
+
+
+def check_position_15m_volume_surge(
+    notifier: ServerChanNotifier,
+    pos_store: PositionStore,
+    layout_id: str = DEFAULT_TV_LAYOUT_ID,
+    *,
+    vol_mult: float = DEFAULT_VOL_SURGE_15M_MULT,
+    lookback: int = DEFAULT_VOL_SURGE_15M_LOOKBACK,
+    now_ts: Optional[float] = None,
+    current_bucket: Optional[int] = None,
+    tf_trend_cache: Optional[dict[tuple[str, str], dict[str, Any]]] = None,
+    candle_fetcher: Optional[Callable[[str, str, int], Sequence[Mapping[str, Any]]]] = None,
+    status: Optional[Dict[str, Any]] = None,
+) -> List[dict]:
+    """
+    持仓 15m 收盘放量提醒（仅对当前实盘持仓标的生效，空仓不打扰）:
+    - 判定口径：最新已收盘 15m K 线成交额 (quote_volume) / 前 `lookback` 根已收盘 15m 平均成交额 >= `vol_mult`（默认前 4 根均额的 3.0x）。
+    - 去重：按 `(symbol, side)` 记录 `vol_surge_15m_last_open_time`，同一根已收盘 15m K 线至多推送一次。
+    """
+    if vol_mult <= 0 or not math.isfinite(vol_mult):
+        raise ValueError(f"vol_mult must be a positive finite float, got {vol_mult!r}")
+    if lookback < 1:
+        raise ValueError(f"lookback must be >= 1, got {lookback!r}")
+
+    open_positions = [dict(p) for p in pos_store.get_open_positions()]
+    if not open_positions:
+        return []
+
+    eval_ts = float(now_ts) if now_ts is not None else time.time()
+    bucket_15m = int(current_bucket) if current_bucket is not None else int(eval_ts // 900) * 900
+    min_bars = lookback + 1
+    fetch_limit = max(_FIVE_TF_KLINE_LIMIT, lookback + 2)
+    cache = tf_trend_cache if tf_trend_cache is not None else {}
+
+    # Reuse already-cached closed 15m bars from tf_trend_cache when no custom fetcher is injected.
+    bars_by_sym: dict[str, list[dict[str, Any]]] = {}
+    missing_syms: list[str] = []
+    seen_syms: set[str] = set()
+    for pos in open_positions:
+        sym = normalize_futures_symbol(pos["symbol"])
+        if not sym or sym in seen_syms:
+            continue
+        seen_syms.add(sym)
+        if candle_fetcher is None:
+            cached = cache.get((sym, "15m"))
+            if (
+                cached is not None
+                and cached.get("bucket") == bucket_15m
+                and isinstance(cached.get("bars"), list)
+                and len(cached["bars"]) >= min_bars
+            ):
+                bars_by_sym[sym] = cached["bars"]
+                continue
+        missing_syms.append(sym)
+
+    if missing_syms:
+        if candle_fetcher is not None:
+            fetcher = candle_fetcher
+        else:
+            fetcher = _build_parallel_candle_fetcher(
+                [(sym, "15m", bucket_15m) for sym in missing_syms],
+                {},
+                None,
+            )
+        for sym in missing_syms:
+            try:
+                bars = list(fetcher(sym, "15m", fetch_limit))
+            except (BinanceAPIError, HttpError, TimeoutError, OSError) as e:
+                logger.warning(f"持仓 15m 放量检测拉取 {sym} K线失败: {e}")
+                if status is not None:
+                    status["had_error"] = True
+                continue
+            if len(bars) < min_bars:
+                logger.warning(
+                    f"持仓 15m 放量检测: {sym} 已收盘 K 线不足 ({len(bars)} < {min_bars})，跳过本次校验。"
+                )
+                if status is not None:
+                    status["had_error"] = True
+                continue
+            bars_by_sym[sym] = [dict(b) for b in bars]
+
+    pending_alerts: list[tuple[tuple[str, str], str, str, dict[str, Any]]] = []
+    for pos in open_positions:
+        sym = normalize_futures_symbol(pos["symbol"])
+        side = normalize_position_side(pos.get("side"))
+        bars = bars_by_sym.get(sym)
+        if not bars or len(bars) < min_bars:
+            continue
+
+        latest = bars[-1]
+        if current_bucket is not None and not _is_candle_for_closed_bucket(latest, bucket_15m, bucket_sec=900):
+            logger.warning(
+                f"持仓 15m 放量检测: {sym} 最新已收盘 K 线 ({latest.get('candle_time')}) 尚未对齐本窗口，延后重试。"
+            )
+            if status is not None:
+                status["had_error"] = True
+            continue
+
+        latest_open_time = int(latest["open_time"])
+        if pos.get("vol_surge_15m_last_open_time") == latest_open_time:
+            continue
+
+        curr_qv = float(latest["quote_volume"])
+        prev_qvs = [float(b["quote_volume"]) for b in bars[-(lookback + 1) : -1]]
+        avg_qv = sum(prev_qvs) / len(prev_qvs)
+        if avg_qv <= 0:
+            continue
+
+        vol_ratio = curr_qv / avg_qv
+        if vol_ratio < vol_mult:
+            continue
+
+        open_p = float(latest["open"])
+        high_p = float(latest["high"])
+        low_p = float(latest["low"])
+        close_p = float(latest["close"])
+        bar_pct = ((close_p - open_p) / open_p) * 100.0 if open_p > 0 else 0.0
+        bar_range = high_p - low_p
+
+        if close_p > open_p:
+            dir_label, bar_dir = "上涨放量", "UP"
+            wick_pct = ((high_p - close_p) / bar_range * 100.0) if bar_range > 0 else 0.0
+            wick_label = f"上影 `{wick_pct:.0f}%`"
+        elif close_p < open_p:
+            dir_label, bar_dir = "下跌放量", "DOWN"
+            wick_pct = ((close_p - low_p) / bar_range * 100.0) if bar_range > 0 else 0.0
+            wick_label = f"下影 `{wick_pct:.0f}%`"
+        else:
+            dir_label, bar_dir = "平盘放量", "FLAT"
+            wick_pct = 0.0
+            wick_label = "十字星"
+
+        entry_price = float(pos["entry_price"])
+        dir_sign = 1.0 if side == "LONG" else -1.0
+        pnl_pct = ((close_p - entry_price) * dir_sign / entry_price) * 100.0 if entry_price > 0 else 0.0
+
+        qv_strs: list[str] = []
+        for qv in (curr_qv, avg_qv):
+            if qv >= 1e9:
+                qv_strs.append(f"${qv / 1e9:.2f}B")
+            elif qv >= 1e6:
+                qv_strs.append(f"${qv / 1e6:.2f}M")
+            elif qv >= 1e3:
+                qv_strs.append(f"${qv / 1e3:.1f}K")
+            else:
+                qv_strs.append(f"${qv:.0f}")
+        curr_qv_disp, avg_qv_disp = qv_strs
+
+        latest_close_time = int(latest["close_time"])
+        close_time_str = get_beijing_time_str(float(latest_close_time))
+        tv_15m_link = build_tv_chart_link(layout_id, sym, interval="15")
+        tv_1h_link = build_tv_chart_link(layout_id, sym, interval="60")
+        coin_side = _short_coin_side(sym, side)
+        close_disp = format_alert_price(close_p)
+
+        title = f"🔥 {coin_side} 15m{dir_label} {vol_ratio:.1f}x ${close_disp}"
+        desp = f"""- **成交额**: `{vol_ratio:.2f}x` 前{lookback}均（`{curr_qv_disp}` / `{avg_qv_disp}`）
+- **15m K线**: `{bar_pct:+.2f}%`（{wick_label}，收盘 `${close_disp}`）
+- **持仓均价**: `${format_alert_price(entry_price)}` (`{pnl_pct:+.2f}%`)
+- **时间**: {_short_beijing_time(close_time_str)}
+
+[15m 图表]({tv_15m_link}) · [1h 图表]({tv_1h_link})
+"""
+        event = {
+            "symbol": sym,
+            "side": side,
+            "direction": bar_dir,
+            "vol_ratio": round(vol_ratio, 2),
+            "quote_volume": curr_qv,
+            "avg_quote_volume": avg_qv,
+            "lookback": lookback,
+            "bar_pct": round(bar_pct, 2),
+            "wick_pct": round(wick_pct, 1),
+            "close_price": close_p,
+            "pnl_pct": round(pnl_pct, 2),
+            "open_time": latest_open_time,
+            "close_time": latest_close_time,
+        }
+        pending_alerts.append(((sym, side), title, desp, event))
+
+    notified_map: dict[tuple[str, str], int] = {}
+    alerted: list[dict[str, Any]] = []
+    for pos_key, title, desp, event in pending_alerts:
+        if notifier.send_alert(title, desp):
+            notified_map[pos_key] = int(event["open_time"])
+            alerted.append(event)
+            logger.info(
+                f"🔥 持仓 {event['symbol']} [{event['side']}] 15m {event['direction']} 放量 "
+                f"{event['vol_ratio']:.2f}x (前{lookback}均) 提醒已发送！"
+            )
+        elif status is not None:
+            status["had_error"] = True
+
+    if notified_map:
+        with pos_store.transaction():
+            dirty = False
+            for p in pos_store.get_open_positions():
+                p_key = (normalize_futures_symbol(p["symbol"]), normalize_position_side(p.get("side")))
+                notified_open_t = notified_map.get(p_key)
+                if notified_open_t is not None:
+                    p["vol_surge_15m_last_open_time"] = notified_open_t
                     dirty = True
             if dirty:
                 pos_store.save()

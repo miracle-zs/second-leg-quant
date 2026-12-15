@@ -49,6 +49,7 @@ from alert_risk_checks import (  # noqa: E402
     check_feature_3_stop_loss,
     check_feature_4_trailing_stops,
     check_position_15m_ema10_pullback,
+    check_position_15m_volume_surge,
     check_position_1m_ema_cross_take_profit,
     check_position_trend_misalignment,
 )
@@ -67,6 +68,7 @@ from config import (  # noqa: E402
     get_atr_trailing_config,
     get_beijing_time_str,
     get_env_setting,
+    get_vol_surge_15m_config,
     get_watchlist_symbols,
     normalize_futures_symbol,
     normalize_position_side,
@@ -135,6 +137,7 @@ def load_config(env_path: Optional[Path] = None) -> dict[str, Any]:
     """
     target_env = Path(env_path) if env_path is not None else DEFAULT_ENV_PATH
     atr_cfg = get_atr_trailing_config(env_path=target_env)
+    vol_surge_15m_cfg = get_vol_surge_15m_config(env_path=target_env)
     return {
         "watchlist_symbols": get_watchlist_symbols(env_path=target_env),
         "serverchan_sendkey": get_env_setting("SERVERCHAN_SENDKEY", "", env_path=target_env),
@@ -142,6 +145,7 @@ def load_config(env_path: Optional[Path] = None) -> dict[str, Any]:
         "binance_api_secret": get_env_setting("BINANCE_API_SECRET", "", env_path=target_env),
         "tradingview_layout_id": get_env_setting("TRADINGVIEW_LAYOUT_ID", DEFAULT_TV_LAYOUT_ID, env_path=target_env),
         "atr_cfg": atr_cfg,
+        "vol_surge_15m_cfg": vol_surge_15m_cfg,
         "database_path": resolve_database_path(env_path=target_env) or DEFAULT_DB_PATH,
     }
 
@@ -473,6 +477,7 @@ def run_evaluation_cycle(
     """运行全套多空开单与风控单次评测 (五周期共振 + 15m 突破 + 1h 止损 + 1h ATR 保本)。"""
     layout_id = cfg.get("tradingview_layout_id", DEFAULT_TV_LAYOUT_ID)
     atr_cfg = cfg.get("atr_cfg") or get_atr_trailing_config()
+    vol_surge_cfg = cfg.get("vol_surge_15m_cfg") or get_vol_surge_15m_config()
     watchlist = cfg.get("watchlist_symbols") or get_watchlist_symbols()
     db_path = Path(cfg["database_path"]) if cfg.get("database_path") else state_store.database
 
@@ -531,6 +536,17 @@ def run_evaluation_cycle(
         tf_trend_cache=tf_trend_cache,
         status=f2_status,
     )
+    vol_surge_15m_alerts = check_position_15m_volume_surge(
+        notifier,
+        pos_store,
+        layout_id=layout_id,
+        vol_mult=float(vol_surge_cfg["mult"]),
+        lookback=int(vol_surge_cfg["lookback"]),
+        now_ts=now_ts,
+        current_bucket=bucket_15m,
+        tf_trend_cache=tf_trend_cache,
+        status=f2_status,
+    )
     reentry_15m_warns = check_feature_3_15m_reentry_warning(
         notifier,
         pos_store,
@@ -576,6 +592,7 @@ def run_evaluation_cycle(
         "feature_2_breakout_signals": len(bo_alerts),
         "feature_2_had_error": bool(f2_status.get("had_error")),
         "position_15m_trend_warnings": len(trend_15m_warns),
+        "position_15m_volume_surge_alerts": len(vol_surge_15m_alerts),
         "position_15m_reentry_warnings": len(reentry_15m_warns),
         "position_15m_ema10_pullback_alerts": len(ema10_pullback_alerts),
         "position_1m_ema_cross_tp_alerts": len(tp_1m_alerts),
@@ -591,7 +608,7 @@ def run_evaluation_cycle(
     }
     logger.info(
         f"✓ 评测完成: 五周期共振={len(res_alerts)}, 15m多空突破={len(bo_alerts)}, "
-        f"15m风控(非同向={len(trend_15m_warns)}/破线硬止损={len(reentry_15m_warns)}/EMA10加仓={len(ema10_pullback_alerts)}), "
+        f"15m风控(非同向={len(trend_15m_warns)}/放量={len(vol_surge_15m_alerts)}/破线硬止损={len(reentry_15m_warns)}/EMA10加仓={len(ema10_pullback_alerts)}), "
         f"1h离场(非同向={len(trend_1h_alerts)}), "
         f"ATR保本={len(ts_events)}, 币安同步={result['binance_synced']}"
     )
@@ -705,6 +722,7 @@ class TradeAlertDaemon:
         now_ts = now if now is not None else time.time()
         layout_id = self.cfg.get("tradingview_layout_id", DEFAULT_TV_LAYOUT_ID)
         atr_cfg = self.cfg.get("atr_cfg") or get_atr_trailing_config()
+        vol_surge_cfg = self.cfg.get("vol_surge_15m_cfg") or get_vol_surge_15m_config()
         watchlist = self.cfg.get("watchlist_symbols") or get_watchlist_symbols()
 
         if self.binance_client.is_configured():
@@ -794,6 +812,17 @@ class TradeAlertDaemon:
                             "15m",
                             layout_id=layout_id,
                             now_ts=now_ts,
+                            tf_trend_cache=self._tf_trend_cache,
+                            status=st,
+                        )
+                        check_position_15m_volume_surge(
+                            self.notifier,
+                            self.pos_store,
+                            layout_id=layout_id,
+                            vol_mult=float(vol_surge_cfg["mult"]),
+                            lookback=int(vol_surge_cfg["lookback"]),
+                            now_ts=now_ts,
+                            current_bucket=bucket_15m,
                             tf_trend_cache=self._tf_trend_cache,
                             status=st,
                         )
@@ -911,6 +940,7 @@ class TradeAlertDaemon:
         signal.signal(signal.SIGTERM, self.handle_signal)
 
         atr_cfg = self.cfg.get("atr_cfg") or get_atr_trailing_config()
+        vol_surge_cfg = self.cfg.get("vol_surge_15m_cfg") or get_vol_surge_15m_config()
         watchlist = self.cfg.get("watchlist_symbols") or get_watchlist_symbols()
 
         logger.info("=======================================================")
@@ -923,7 +953,10 @@ class TradeAlertDaemon:
             f"× {atr_cfg['atr_lock_mult']} 锁利 [{atr_cfg['atr_lock_min_pct']}%~{atr_cfg['atr_lock_max_pct']}%]"
         )
         logger.info("   • 五周期共振信号 (4h/1h/15m/5m/1m, 不含 1d): 每 1m 收盘+6s 落库展示 (已关闭微信推送)")
-        logger.info("   • 15m 突破入场 + 持仓 15m 破线硬止损 / 15m 非同向警戒: mm:00/15/30/45+10s")
+        logger.info(
+            f"   • 15m 突破入场 + 持仓 15m 破线硬止损 / 非同向警戒 / 放量提醒"
+            f" (>={vol_surge_cfg['mult']}x 前{vol_surge_cfg['lookback']}均): mm:00/15/30/45+10s"
+        )
         logger.info("   • 1h 大周期趋势离场警报 (1h EMA 非同向): 每小时整点 HH:00+10s")
         logger.info("   • ATR 移动保本刷新周期: 每 10 秒")
         if self.binance_client.is_configured():

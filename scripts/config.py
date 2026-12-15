@@ -41,6 +41,8 @@ DEFAULT_ATR_ACTIVATION_MAX_PCT = 8.0
 DEFAULT_ATR_LOCK_MIN_PCT = 0.3
 DEFAULT_ATR_LOCK_MAX_PCT = 2.0
 DEFAULT_ATR_TRAIL_STEP_MULT = 0.0
+DEFAULT_VOL_SURGE_15M_MULT = 3.0
+DEFAULT_VOL_SURGE_15M_LOOKBACK = 4
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 
@@ -290,6 +292,18 @@ def get_atr_trailing_config(env_path: Optional[Path] = None) -> dict[str, float]
         "atr_lock_min_pct": lock_min_pct,
         "atr_lock_max_pct": lock_max_pct,
         "atr_trail_step_mult": trail_step_mult,
+    }
+
+
+def get_vol_surge_15m_config(env_path: Optional[Path] = None) -> dict[str, Any]:
+    """读取持仓 15m 收盘放量提醒参数（环境变量 > .env > 内置默认值）。"""
+    mult = _get_float_env("VOL_SURGE_15M_MULT", DEFAULT_VOL_SURGE_15M_MULT, env_path=env_path)
+    lookback = _get_int_env("VOL_SURGE_15M_LOOKBACK", DEFAULT_VOL_SURGE_15M_LOOKBACK, env_path=env_path)
+    if mult <= 0:
+        raise ValueError(f"VOL_SURGE_15M_MULT must be positive: {mult}")
+    return {
+        "mult": mult,
+        "lookback": lookback,
     }
 
 

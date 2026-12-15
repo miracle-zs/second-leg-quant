@@ -150,6 +150,7 @@ def _parse_candle_row(symbol: str, interval: str, row: Sequence[Any]) -> dict[st
         low_p = _finite_float(row[3])
         close_p = _finite_float(row[4])
         vol = _finite_float(row[5])
+        quote_vol = _finite_float(row[7])
     except (IndexError, TypeError, ValueError) as exc:
         raise BinanceAPIError(
             f"Malformed kline row for {symbol} ({interval}): {row!r}",
@@ -170,6 +171,7 @@ def _parse_candle_row(symbol: str, interval: str, row: Sequence[Any]) -> dict[st
         "low": low_p,
         "close": close_p,
         "volume": vol,
+        "quote_volume": quote_vol,
         "candle_time": get_beijing_time_str(open_sec)[:16],
         "is_closed": True,
     }
